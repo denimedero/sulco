@@ -293,11 +293,12 @@ async function albumTracks(rec) {
 
 // ---------- MusicBrainz + Cover Art Archive ----------
 let mbLast = 0;
-async function mb(path) {
+async function mb(path, tries = 0) {
   const wait = 1100 - (Date.now() - mbLast);
   if (wait > 0) await sleep(wait);
   mbLast = Date.now();
   const r = await fetch('https://musicbrainz.org/ws/2/' + path + (path.includes('?') ? '&' : '?') + 'fmt=json');
+  if (r.status === 503 && tries < 3) { mbLast = Date.now() + 1500 * (tries + 1); return mb(path, tries + 1); } // busy: back off and retry
   if (!r.ok) throw new Error('MusicBrainz ' + r.status);
   return r.json();
 }
