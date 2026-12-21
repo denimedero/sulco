@@ -34,6 +34,21 @@ function norm(s) {
 }
 const hash = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) | 0; return Math.abs(h); };
 const CONDITIONS = ['M', 'NM', 'VG+', 'VG', 'G+', 'G', 'F/P'];
+// Rough share of a near-mint copy's price that each grade fetches (Goldmine-style scale).
+const GRADE_FACTOR = { M: 1, NM: 0.9, 'VG+': 0.6, VG: 0.35, 'G+': 0.2, G: 0.12, 'F/P': 0.05 };
+function suggestedValue(r) {
+  if (!(+r.marketNM > 0)) return 0;
+  const m = GRADE_FACTOR[r.condition] ?? 0.6, sl = GRADE_FACTOR[r.sleeveGrade || r.condition] ?? 0.6;
+  return Math.round(+r.marketNM * (m * 0.75 + sl * 0.25) * 100) / 100;
+}
+const recValue = (r) => (+r.value > 0 ? +r.value : suggestedValue(r));
+function surnameKey(artist) {
+  const a = String(artist || '').trim();
+  const words = a.split(/\s+/);
+  if (words.length < 2 || /^(the|os|as|los|las|les|die|la|le)\s/i.test(a)
+    || /&|\band\b|\b(e|y|und)\b|band|orchestra|orquestra|quartet|quarteto|trio|quintet|brothers|group|ensemble|sisters|various|v[aá]rios|experience|family|crew|club/i.test(a)) return norm(a);
+  return norm(words[words.length - 1] + ' ' + words.slice(0, -1).join(' '));
+}
 
 // ---------- prefs ----------
 const PREF_KEY = 'sulco.prefs';
@@ -131,7 +146,8 @@ function crackle() {
 // ---------- Spotify (PKCE) ----------
 const SP = {
   clientId() { return prefs.clientId || BRAND.spotifyClientId || ''; },
-  scopes: 'playlist-modify-private playlist-modify-public user-library-modify',
+  scopes: 'playlist-modify-private playlist-modify-public user-library-modify user-modify-playback-state user-read-playback-state',
+  can(scope) { const tk = this.tok; return !!(tk && (tk.scope || '').split(' ').includes(scope)); },
   redirectUri() { return location.origin + location.pathname; },
   get tok() { return JSON.parse(localStorage.getItem('sulco.sp') || 'null'); },
   set tok(v) { v ? localStorage.setItem('sulco.sp', JSON.stringify(v)) : localStorage.removeItem('sulco.sp'); },
@@ -375,8 +391,9 @@ function styleFromTags(names) {
 }
 
 // ---------- Enrichment: vinyl cover, style, Discogs link (no login needed) ----------
+const ENRICH_V = 2;
 async function enrichRecord(rec, force = false) {
-  if (rec.enrichedAt && !force) return false;
+  if (rec.enrichedAt && (rec.enrichV || 1) >= ENRICH_V && !force) return false;
   let rg = rec.mbid;
   if (!rg) {
     const q = `releasegroup:"${rec.title.replace(/"/g, '')}" AND artist:"${rec.artist.replace(/"/g, '')}"`;
@@ -385,6 +402,7 @@ async function enrichRecord(rec, force = false) {
     rg = hit && hit.id;
   }
   rec.enrichedAt = Date.now();
+  rec.enrichV = ENRICH_V;
   let changedStyle = false;
   if (rg) {
     rec.mbid = rg;
@@ -395,6 +413,7 @@ async function enrichRecord(rec, force = false) {
     const dm = (g.relations || []).map((r) => r.url?.resource || '').find((u) => /discogs\.com\/master\/\d+/.test(u));
     if (dm) rec.discogsMaster = dm.match(/master\/(\d+)/)[1];
     if (!rec.year && g['first-release-date']) rec.year = parseInt(g['first-release-date'], 10) || '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(g['first-release-date'] || '')) rec.releaseDate = g['first-release-date'];
     // Vinyl pressings that have artwork, oldest first (the original LP sleeve).
     const rel = await mb('release?' + new URLSearchParams({ 'release-group': rg, inc: 'media', limit: '100' }));
     const vinyl = (rel.releases || [])
@@ -414,17 +433,48 @@ async function enrichRecord(rec, force = false) {
   return true;
 }
 
-let enrichBusy = false;
+// Musicians and other credits from MusicBrainz (release + recording relationships).
+async function fetchCredits(rec) {
+  if (!rec.mbRelease || rec.creditsAt) return false;
+  const j = await mb(`release/${rec.mbRelease}?` + new URLSearchParams({ inc: 'artist-rels recordings recording-level-rels artist-credits' }));
+  const people = new Map();
+  const add = (rel) => {
+    if (rel['target-type'] !== 'artist' || !rel.artist) return;
+    let role = rel.type;
+    if (role === 'instrument') role = (rel.attributes || []).filter((a) => !/additional|guest|solo/.test(a)).join(', ') || 'instrument';
+    else if (role === 'vocal') role = (rel.attributes || []).join(', ') || 'vocals';
+    if (/^(mix|recording|mastering|misc|editor|balance|tracking)/.test(role)) return;
+    const k = rel.artist.id;
+    if (!people.has(k)) people.set(k, { id: k, name: rel.artist.name, roles: new Set() });
+    people.get(k).roles.add(role);
+  };
+  (j.relations || []).forEach(add);
+  (j.media || []).forEach((m) => (m.tracks || []).forEach((tr) => (tr.recording?.relations || []).forEach(add)));
+  rec.credits = [...people.values()].map((p) => ({ id: p.id, name: p.name, roles: [...p.roles].slice(0, 4) }));
+  rec.creditsAt = Date.now();
+  await saveRecord(rec);
+  return true;
+}
+
+let enrichBusy = false, enrichAgain = false;
 async function enrichPending() {
-  if (enrichBusy) return;
+  if (enrichBusy) { enrichAgain = true; return; }
   enrichBusy = true;
+  const tried = new Set();
   try {
-    for (const r of [...RECORDS].filter((x) => !x.enrichedAt)) {
+    let todo;
+    do {
+      enrichAgain = false;
+      todo = RECORDS.filter((x) => !tried.has(x.id) && (!x.enrichedAt || (x.enrichV || 1) < ENRICH_V || (x.mbRelease && !x.creditsAt)));
+    for (const r of todo) {
+      tried.add(r.id);
       try {
-        await enrichRecord(r);
-        if (location.hash === '#/lp/' + r.id) renderDetail(r.id);
+        const did = await enrichRecord(r);
+        const gotCredits = await fetchCredits(r);
+        if ((did || gotCredits) && location.hash === '#/lp/' + r.id) renderDetail(r.id);
       } catch (e) { /* offline or rate limited: try again next time */ }
     }
+    } while (todo.length && enrichAgain);
   } finally { enrichBusy = false; }
 }
 
@@ -480,12 +530,20 @@ const routes = [
   [/^#\/edit\/([\w-]+)$/, renderEdit, 'shelf'],
   [/^#\/spotify$/, renderSpotify, 'spotify'],
   [/^#\/more$/, renderMore, 'more'],
+  [/^#\/play\/([\w-]+)$/, renderPlayer, 'shelf'],
+  [/^#\/dives$/, renderDives, 'more'],
+  [/^#\/dive\/([\w-]+)$/, renderDive, 'more'],
+  [/^#\/people$/, renderPeople, 'more'],
+  [/^#\/person\/([\w-]+)$/, renderPerson, 'more'],
+  [/^#\/print$/, renderPrint, 'more'],
 ];
 function route() {
   const h = location.hash || '#/';
   for (const [re, fn, tab] of routes) {
     const m = h.match(re);
     if (m) {
+      document.body.classList.remove('room', 'print-mode');
+      stopPlayerPoll();
       $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
       fn(...m.slice(1));
       window.scrollTo(0, 0);
@@ -533,15 +591,32 @@ function pickToday(shuffle) {
 function filteredRecords(q = '') {
   const nq = norm(q);
   let list = RECORDS.filter((r) => (prefs.filter === 'all' ? true : prefs.filter === 'wish' ? r.status === 'wish' : r.status !== 'wish'));
-  if (prefs.genre) list = list.filter((r) => (r.genre || t('no_genre')) === prefs.genre);
+  if (prefs.genre) list = list.filter((r) => (prefs.genre.startsWith('📁 ') ? (r.folders || []).includes(prefs.genre.slice(2)) : (r.genre || t('no_genre')) === prefs.genre));
   if (nq) list = list.filter((r) => norm([r.artist, r.title, r.genre, r.label, r.year, r.catalogNo].join(' ')).includes(nq));
   const cmp = {
     artist: (a, b) => norm(a.artist).localeCompare(norm(b.artist)) || (a.year || 0) - (b.year || 0),
     title: (a, b) => norm(a.title).localeCompare(norm(b.title)),
     year: (a, b) => (a.year || 9999) - (b.year || 9999),
     added: (a, b) => (b.addedAt || 0) - (a.addedAt || 0),
-  }[prefs.sort];
-  return list.sort(cmp);
+    surname: (a, b) => surnameKey(a.artist).localeCompare(surnameKey(b.artist)) || (a.year || 0) - (b.year || 0),
+    label: (a, b) => norm(a.label || '~').localeCompare(norm(b.label || '~')) || String(a.catalogNo || '').localeCompare(String(b.catalogNo || '')),
+    style: (a, b) => norm(a.genre || '~').localeCompare(norm(b.genre || '~')) || norm(a.artist).localeCompare(norm(b.artist)),
+  }[prefs.sort] || ((a, b) => 0);
+  list.sort(cmp);
+  if (prefs.filter === 'wish') list.sort((a, b) => (b.priority || 0) - (a.priority || 0));
+  return list;
+}
+
+function allFolders() { return [...new Set(RECORDS.flatMap((r) => r.folders || []))].sort((a, b) => a.localeCompare(b)); }
+function anniversaries(days = 7) {
+  const now = new Date(); now.setHours(0, 0, 0, 0);
+  return owned().filter((r) => r.releaseDate).map((r) => {
+    const [y, m, d] = r.releaseDate.split('-').map(Number);
+    let next = new Date(now.getFullYear(), m - 1, d);
+    if (next < now) next = new Date(now.getFullYear() + 1, m - 1, d);
+    const diff = Math.round((next - now) / 864e5);
+    return { r, days: diff, years: next.getFullYear() - y, date: next.toLocaleDateString(locale(), { month: 'short', day: 'numeric' }) };
+  }).filter((x) => x.days <= days && x.years > 0).sort((a, b) => a.days - b.days).slice(0, 4);
 }
 
 function renderShelf() {
@@ -552,25 +627,33 @@ function renderShelf() {
   }
   const o = owned();
   const genres = [...new Set(RECORDS.map((r) => r.genre || t('no_genre')))].sort();
+  const folders = allFolders();
   const matched = o.filter(isMatched).length;
+  const annis = anniversaries();
   const pick = pickToday(false);
   const crate = [...o].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 30);
 
   view().innerHTML = `
     ${pick ? `<section class="today" id="today"></section>` : ''}
+    ${annis.length ? `<section class="annis"><span class="eyebrow">${t('anni_title')}</span>${annis.map((x) => `
+      <a href="#/lp/${x.r.id}" class="anni">${coverHtml(x.r, { plain: true })}<div><b>${esc(x.r.title)}</b>
+      <span>${x.days === 0 ? t('anni_today', { n: x.years }) : t('anni_in', { n: x.years, d: x.date })}</span></div></a>`).join('')}</section>` : ''}
     ${crate.length > 2 ? `<div class="section-head"><h2>${t('crate_title')}</h2><span class="eyebrow">${t('crate_hint')}</span></div>
       <div class="crate" id="crate">${crate.map((r) => `<a href="#/lp/${r.id}" data-id="${r.id}">${coverHtml(r, { plain: true })}</a>`).join('')}</div>
       <div class="crate-caption" id="crateCap"></div>` : ''}
+    <div class="section-head"><h2>${t('dives_title')}</h2><a class="eyebrow" href="#/dives">${t('see_all')} ›</a></div>
+    <div class="chips">${Object.entries(DIVES).map(([k, d]) => `<a class="chip dive-chip" href="#/dive/${k}">${esc(d.name)}</a>`).join('')}</div>
     <div class="section-head"><h2>${t('shelf_title')}</h2></div>
     <div class="toolbar">
       <input type="search" id="q" placeholder="${esc(t('search_ph'))}" autocomplete="off">
       <select id="sort" aria-label="Sort">
-        ${['artist', 'title', 'year', 'added'].map((k) => `<option value="${k}">${t('sort_' + k)}</option>`).join('')}
+        ${['artist', 'surname', 'title', 'year', 'label', 'style', 'added'].map((k) => `<option value="${k}">${t('sort_' + k)}</option>`).join('')}
       </select>
       <button class="iconbtn" id="viewtoggle" aria-label="Grid / list">${prefs.shelfView === 'grid' ? '☰' : '▦'}</button>
     </div>
     <div class="chips" id="chips">
       ${['owned', 'wish', 'all'].map((f) => `<button class="chip ${prefs.filter === f ? 'on' : ''}" data-f="${f}">${t('f_' + f)}</button>`).join('')}
+      ${folders.map((g) => `<button class="chip ${prefs.genre === '📁 ' + g ? 'on' : ''}" data-g="📁 ${esc(g)}">📁 ${esc(g)}</button>`).join('')}
       ${genres.map((g) => `<button class="chip ${prefs.genre === g ? 'on' : ''}" data-g="${esc(g)}">${esc(g)}</button>`).join('')}
     </div>
     <div class="stats"><span><b>${o.length}</b> ${t('st_records')}</span><span><b>${matched}</b> ${t('st_spotify')}</span>
@@ -586,7 +669,7 @@ function renderShelf() {
     if (!list.length) { el.className = ''; el.innerHTML = `<p class="empty">${t('nothing_found')}</p>`; return; }
     el.className = prefs.shelfView === 'grid' ? 'shelf' : 'list';
     el.innerHTML = list.map((r) => prefs.shelfView === 'grid'
-      ? `<a class="lp" href="#/lp/${r.id}">${coverHtml(r)}<div class="t">${esc(r.title)}</div><div class="a">${esc(r.artist)}${r.year ? ' · ' + esc(r.year) : ''}</div></a>`
+      ? `<a class="lp" href="#/lp/${r.id}">${coverHtml(r)}<div class="t">${r.status === 'wish' && r.priority ? `<span class="stars">${'★'.repeat(r.priority)}</span> ` : ''}${esc(r.title)}</div><div class="a">${esc(r.artist)}${r.year ? ' · ' + esc(r.year) : ''}</div></a>`
       : `<a class="item" href="#/lp/${r.id}">${coverHtml(r, { plain: true })}<div><div class="t">${esc(r.title)}</div><div class="a">${esc(r.artist)}${r.year ? ' · ' + esc(r.year) : ''}${r.genre ? ' · ' + esc(r.genre) : ''}</div></div>
          <span>${isMatched(r) ? '<span class="dot matched">♫</span>' : r.spotify?.state === 'review' ? '<span class="dot review">?</span>' : ''}</span></a>`).join('');
   };
@@ -687,8 +770,13 @@ function renderAdd() {
   } else {
     body.innerHTML = `<form id="bf" class="row"><input type="text" inputmode="numeric" id="bq" placeholder="${esc(t('add_barcode_ph'))}" style="flex:1">
       <button class="btn">${t('add_barcode_btn')}</button></form>
+      <button class="btn secondary block" id="scanbtn" style="margin-top:12px">📷 ${t('scan_btn')}</button>
       <p><small>${t('add_barcode_note')}</small></p>
       <div class="results" id="res"></div>`;
+    $('#scanbtn').onclick = async () => {
+      const code = await scanBarcode();
+      if (code) { $('#bq').value = code; $('#bf').requestSubmit(); }
+    };
     $('#bf').addEventListener('submit', async (e) => {
       e.preventDefault();
       const code = $('#bq').value.replace(/\D/g, ''); if (!code) return;
@@ -751,13 +839,19 @@ function renderForm(r, isNew, container = view()) {
         <label class="field"><span>${t('f_catno')}</span><input type="text" name="catalogNo" value="${esc(r.catalogNo)}"></label>
       </div>
       <div class="grid2">
-        <label class="field"><span>${t('f_condition')}</span><select name="condition">${CONDITIONS.map((c) => `<option ${c === r.condition ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+        <label class="field"><span>${t('f_media_grade')}</span><select name="condition">${CONDITIONS.map((c) => `<option ${c === r.condition ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+        <label class="field"><span>${t('f_sleeve_grade')}</span><select name="sleeveGrade">${CONDITIONS.map((c) => `<option ${c === (r.sleeveGrade || r.condition) ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+      </div>
+      <div class="grid2">
         <label class="field"><span>${t('f_where')}</span><select name="status">
           <option value="owned" ${r.status !== 'wish' ? 'selected' : ''}>${t('f_in_collection')}</option>
           <option value="wish" ${r.status === 'wish' ? 'selected' : ''}>${t('f_in_wish')}</option></select></label>
+        <label class="field"><span>${t('f_folders')}</span><input type="text" name="foldersText" list="folderlist" value="${esc((r.folders || []).join(', '))}" placeholder="${esc(t('f_folders_ph'))}"></label>
       </div>
+      <datalist id="folderlist">${allFolders().map((g) => `<option value="${esc(g)}">`).join('')}</datalist>
       <label class="field"><span>${t('f_barcode')}</span><input type="text" inputmode="numeric" name="barcode" value="${esc(r.barcode)}"></label>
       <div class="grid2">
+        <label class="field"><span>${t('f_market', { c: currency() })}</span><input type="number" inputmode="decimal" step="0.01" min="0" name="marketNM" value="${esc(r.marketNM || '')}"></label>
         <label class="field"><span>${t('f_value', { c: currency() })}</span><input type="number" inputmode="decimal" step="0.01" min="0" name="value" value="${esc(r.value || '')}"></label>
         <label class="field"><span>${t('f_paid', { c: currency() })}</span><input type="number" inputmode="decimal" step="0.01" min="0" name="pricePaid" value="${esc(r.pricePaid || '')}"></label>
       </div>
@@ -788,7 +882,7 @@ function renderForm(r, isNew, container = view()) {
     } else scheduleMirror();
     if (!r.enrichedAt || (before && (before.artist !== r.artist || before.title !== r.title))) {
       if (before && (before.artist !== r.artist || before.title !== r.title)) { r.mbid = ''; r.mbRelease = ''; }
-      enrichRecord(r, true).then(() => { if (location.hash === '#/lp/' + r.id) renderDetail(r.id); }).catch(() => {});
+      enrichRecord(r, true).then(() => fetchCredits(r).catch(() => {})).then(() => { if (location.hash === '#/lp/' + r.id) renderDetail(r.id); }).catch(() => {});
     }
   };
 }
@@ -799,6 +893,8 @@ function syncForm(r) {
   r.year = r.year ? parseInt(r.year, 10) : '';
   r.value = r.value ? +r.value : '';
   r.pricePaid = r.pricePaid ? +r.pricePaid : '';
+  r.marketNM = r.marketNM ? +r.marketNM : '';
+  if ('foldersText' in r) { r.folders = [...new Set(String(r.foldersText).split(',').map((x) => x.trim()).filter(Boolean))]; delete r.foldersText; }
 }
 
 function downscale(file, max, q = 0.82) {
@@ -822,16 +918,8 @@ const kindLabel = (k) => t({ back: 'k_back', sleeve: 'k_sleeve', insert: 'k_inse
 const fmtMs = (ms) => { const s = Math.round((ms || 0) / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 
 function tracklistHtml(list) {
-  const discs = new Map();
-  list.forEach((tr) => { if (!discs.has(tr.disc)) discs.set(tr.disc, []); discs.get(tr.disc).push(tr); });
-  let side = 0;
-  const sides = [];
-  for (const tracks of discs.values()) {
-    const half = Math.ceil(tracks.length / 2);
-    [tracks.slice(0, half), tracks.slice(half)].forEach((part) => { if (part.length) sides.push({ s: String.fromCharCode(65 + side++), part }); });
-  }
-  return sides.map(({ s, part }) => `<div class="side"><h4>${t('side', { s })}</h4><ol>${part.map((tr, i) =>
-    `<li><span class="n">${s}${i + 1}</span><span>${esc(tr.name)}</span><span class="d">${fmtMs(tr.ms)}</span></li>`).join('')}</ol></div>`).join('');
+  return sidesOf(list).map(({ s: sd, part }) => `<div class="side"><h4>${t('side', { s: sd })}</h4><ol>${part.map((tr, i) =>
+    `<li data-uri="${esc(tr.uri)}"><span class="n">${sd}${i + 1}</span><span>${esc(tr.name)}</span><span class="d">${fmtMs(tr.ms)}</span></li>`).join('')}</ol></div>`).join('');
 }
 
 function renderDetail(id) {
@@ -859,16 +947,40 @@ function renderDetail(id) {
   const facts = [
     r.year && ['k_year', r.year], r.genre && ['k_genre', r.genre],
     r.label && ['k_label', r.label + (r.catalogNo ? ' · ' + r.catalogNo : '')],
-    ['k_condition', r.condition], ['k_list', r.status === 'wish' ? t('f_wish') : t('f_owned')],
+    ['k_condition', `${r.condition} / ${r.sleeveGrade || r.condition}`], ['k_list', r.status === 'wish' ? t('f_wish') : t('f_owned')],
     r.barcode && ['k_barcode', r.barcode], ['k_added', fmtDate(r.addedAt)],
   ].filter(Boolean);
+  const sug = suggestedValue(r);
+  const lastPlay = (r.plays || []).slice(-1)[0];
   const valueHtml = `
-    <div class="value-card">
-      <label class="field"><span>${t('f_value', { c: currency() })}</span>
-        <input type="number" inputmode="decimal" step="0.01" min="0" id="qvalue" value="${esc(r.value || '')}" placeholder="0"></label>
-      <a class="btn ghost small" href="${esc(discogsUrl(r))}" target="_blank" rel="noopener">${t('check_discogs')} ↗</a>
+    <div class="value-card card">
+      <div class="value-top"><span class="eyebrow">${t('value_title')}</span><b>${recValue(r) ? money(recValue(r)) : '—'}</b></div>
+      <div class="grid2">
+        <label class="field"><span>${t('f_market', { c: currency() })}</span>
+          <input type="number" inputmode="decimal" step="0.01" min="0" id="qmarket" value="${esc(r.marketNM || '')}" placeholder="0"></label>
+        <label class="field"><span>${t('f_value_own', { c: currency() })}</span>
+          <input type="number" inputmode="decimal" step="0.01" min="0" id="qvalue" value="${esc(r.value || '')}" placeholder="${sug ? esc(sug) : '0'}"></label>
+      </div>
+      <small>${sug ? t('value_sug', { v: money(sug), m: r.condition, s: r.sleeveGrade || r.condition }) : t('value_how')}</small>
+      <div class="row" style="margin-top:10px">
+        <a class="btn ghost small" href="${esc(discogsUrl(r))}" target="_blank" rel="noopener">${t('check_discogs')} ↗</a>
+        <details class="grading"><summary>${t('grading_guide')}</summary>${CONDITIONS.map((c) => `<p><b>${c}</b> ${t('grade_' + c.replace(/\W/g, '_'))}</p>`).join('')}</details>
+      </div>
       ${r.pricePaid ? `<small>${t('paid_was', { v: money(r.pricePaid) })}</small>` : ''}
+      ${r.status !== 'wish' ? `<div class="sale">
+        <label class="switch"><span>${t('for_sale')}</span><input type="checkbox" id="qsale" ${r.forSale ? 'checked' : ''}></label>
+        <label class="switch"><span>${t('for_trade')}</span><input type="checkbox" id="qtrade" ${r.forTrade ? 'checked' : ''}></label>
+        ${r.forSale ? `<label class="field" style="margin-top:8px"><span>${t('ask_price', { c: currency() })}</span><input type="number" inputmode="decimal" step="0.01" min="0" id="qask" value="${esc(r.askPrice || '')}"></label>` : ''}
+      </div>` : `<div class="sale">
+        <span class="eyebrow">${t('priority')}</span>
+        <div class="stars-pick" id="qprio">${[1, 2, 3].map((n) => `<button data-p="${n}" class="${(r.priority || 0) >= n ? 'on' : ''}" aria-label="${n}">★</button>`).join('')}</div>
+        <label class="field" style="margin-top:8px"><span>${t('target_price', { c: currency() })}</span><input type="number" inputmode="decimal" step="0.01" min="0" id="qtarget" value="${esc(r.targetPrice || '')}"></label>
+      </div>`}
     </div>`;
+  const creditsHtml = (r.credits || []).length ? `
+    <div class="section-head"><h2>${t('musicians')}</h2><a class="eyebrow" href="#/people">${t('see_all')} ›</a></div>
+    <div class="people">${r.credits.slice(0, 18).map((c) => { const n = RECORDS.filter((x) => x.id !== r.id && (x.credits || []).some((y) => y.id === c.id)).length;
+      return `<a href="#/person/${esc(c.id)}" class="person"><b>${esc(c.name)}</b><span>${esc(c.roles.join(', '))}</span>${n ? `<em>${t('also_on', { n })}</em>` : ''}</a>`; }).join('')}</div>` : '';
 
   view().innerHTML = `
     <a class="back" href="#/">‹ ${t('back_shelf')}</a>
@@ -885,14 +997,18 @@ function renderDetail(id) {
       <div>
         <div class="detail-head"><h1>${esc(r.title)}</h1><div class="artist">${esc(r.artist)}</div></div>
         <dl class="facts">${facts.map(([k, v]) => `<div><dt>${t(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
-        ${valueHtml}
         ${r.notes ? `<p style="white-space:pre-wrap">${esc(r.notes)}</p>` : ''}
+        <a class="btn block turntable-btn" href="#/play/${r.id}"><span class="disc"></span>${t('turntable_mode')}</a>
+        <div class="plays"><span>${(r.plays || []).length ? t('played_n', { n: r.plays.length, d: fmtDate(lastPlay) }) : t('never_played')}</span>
+          <button class="btn ghost small" id="logplay">${t('log_play')}</button></div>
+        ${(r.folders || []).length ? `<div class="chips">${r.folders.map((f) => `<span class="chip">📁 ${esc(f)}</span>`).join('')}</div>` : ''}
         <div class="row">
           ${isMatched(r) ? `<a class="btn spotify small" href="${esc(sp.url)}" target="_blank" rel="noopener">▶ ${t('sp_open')}</a>` : ''}
           <a class="btn secondary small" href="#/edit/${r.id}">${t('edit')}</a>
           ${r.status === 'wish' ? `<button class="btn small" id="gotit">${t('got_it')}</button>` : ''}
           <button class="btn danger small" id="del">${t('delete')}</button>
         </div>
+        ${valueHtml}
       </div>
     </div>
 
@@ -915,7 +1031,8 @@ function renderDetail(id) {
         <div class="section-head"><h2>${t('sp_title')}</h2></div>
         <div id="sp">${spHtml}</div>
       </div>
-    </div>`;
+    </div>
+    ${creditsHtml}`;
 
   // sleeve: record slides out, tap to spin
   const stage = $('#stage');
@@ -928,7 +1045,15 @@ function renderDetail(id) {
   $('.cover', stage).onclick = () => openViewer(r, 0);
 
   drawGallery(r);
-  $('#qvalue').onchange = async (e) => { r.value = e.target.value ? +e.target.value : ''; await saveRecord(r); toast(t('saved')); };
+  const qsave = async (patch, rerender = true) => { Object.assign(r, patch); await saveRecord(r); toast(t('saved')); if (rerender) renderDetail(id); };
+  $('#qvalue').onchange = (e) => qsave({ value: e.target.value ? +e.target.value : '' });
+  $('#qmarket').onchange = (e) => qsave({ marketNM: e.target.value ? +e.target.value : '' });
+  if ($('#qsale')) $('#qsale').onchange = (e) => qsave({ forSale: e.target.checked });
+  if ($('#qtrade')) $('#qtrade').onchange = (e) => qsave({ forTrade: e.target.checked });
+  if ($('#qask')) $('#qask').onchange = (e) => qsave({ askPrice: e.target.value ? +e.target.value : '' }, false);
+  if ($('#qtarget')) $('#qtarget').onchange = (e) => qsave({ targetPrice: e.target.value ? +e.target.value : '' }, false);
+  if ($('#qprio')) $('#qprio').onclick = (e) => { const b = e.target.closest('button'); if (b) qsave({ priority: (r.priority || 0) === +b.dataset.p ? 0 : +b.dataset.p }); };
+  $('#logplay').onclick = async () => { logPlay(r); crackle(); renderDetail(id); };
   $('#pickcover').onclick = () => drawCoverPicker(r);
   $('#ikind').onchange = (e) => { prefs.insertKind = e.target.value; savePrefs(); };
   $('#findscans').onclick = async (e) => {
@@ -945,7 +1070,7 @@ function renderDetail(id) {
     b.disabled = false; b.textContent = t('find_online');
   };
 
-  if (!r.enrichedAt) enrichRecord(r).then((did) => { if (did && location.hash === '#/lp/' + r.id) renderDetail(r.id); }).catch(() => {});
+  if (!r.enrichedAt) enrichRecord(r).then(async (did) => { did = (await fetchCredits(r).catch(() => false)) || did; if (did && location.hash === '#/lp/' + r.id) renderDetail(r.id); }).catch(() => {});
   if (isMatched(r) && !sp.trackList && SP.connected()) {
     albumTracks(r).then((list) => { if ($('#tracks')) $('#tracks').innerHTML = tracklistHtml(list); })
       .catch(() => { if ($('#tracks')) $('#tracks').innerHTML = `<p class="muted" style="margin:0">${t('tracklist_empty')}</p>`; });
@@ -1089,6 +1214,334 @@ function openViewer(r, start) {
   function close() { v.hidden = true; v.innerHTML = ''; document.body.style.overflow = ''; document.removeEventListener('keydown', onKey); }
   document.addEventListener('keydown', onKey);
   draw();
+}
+
+// ---------- Listening diary ----------
+function logPlay(r) {
+  r.plays = r.plays || [];
+  const last = r.plays[r.plays.length - 1];
+  if (last && Date.now() - last < 20 * 60 * 1000) return; // one play per sitting
+  r.plays.push(Date.now());
+  saveRecord(r);
+}
+
+// ---------- Turntable mode ----------
+let playerTimer = 0;
+function stopPlayerPoll() { clearInterval(playerTimer); playerTimer = 0; }
+function sidesOf(list) {
+  const discs = new Map();
+  list.forEach((tr) => { if (!discs.has(tr.disc)) discs.set(tr.disc, []); discs.get(tr.disc).push(tr); });
+  let side = 0; const sides = [];
+  for (const tracks of discs.values()) {
+    const half = Math.ceil(tracks.length / 2);
+    [tracks.slice(0, half), tracks.slice(half)].forEach((part) => { if (part.length) sides.push({ s: String.fromCharCode(65 + side++), part }); });
+  }
+  return sides;
+}
+
+async function renderPlayer(id) {
+  const r = byId(id);
+  if (!r) { location.hash = '#/'; return; }
+  document.body.classList.add('room');
+  const pages = (r.inserts || []);
+  view().innerHTML = `
+    <div class="player">
+      <a class="back" href="#/lp/${r.id}">‹ ${esc(r.title)}</a>
+      <div class="platter" id="platter"><div class="mat"></div>${vinylHtml(r)}<div class="spindle"></div></div>
+      <div class="now">
+        <span class="eyebrow" id="pside">${t('pl_ready_to_play')}</span>
+        <h2 id="ptitle">${esc(r.title)}</h2>
+        <p id="partist">${esc(r.artist)}</p>
+        <div class="progress thin"><div id="pbar"></div></div>
+      </div>
+      <div class="pcontrols" id="pcontrols"></div>
+      <div id="pmsg"></div>
+      ${pages.length ? `<div class="gallery dark" id="pinserts">${pages.map((x, i) => `<figure data-i="${i}"><img loading="lazy" src="${esc(x.src)}" alt=""><figcaption>${esc(kindLabel(x.kind))}</figcaption></figure>`).join('')}</div>` : ''}
+      ${r.liner ? `<div class="insert-paper"><div class="liner">${esc(r.liner)}</div></div>` : ''}
+      <div class="insert-paper" id="ptracks"></div>
+    </div>`;
+  if ($('#pinserts')) $('#pinserts').onclick = (e) => { const f = e.target.closest('figure'); if (f) openViewer(r, +f.dataset.i + 1); };
+  const vinyl = $('#platter .vinyl');
+  vinyl.onclick = () => { vinyl.classList.toggle('spinning'); if (vinyl.classList.contains('spinning')) crackle(); };
+
+  let list = r.spotify?.trackList || [];
+  if (isMatched(r) && !list.length && SP.connected()) { try { list = await albumTracks(r); } catch (e) { /* offline */ } }
+  const sides = sidesOf(list);
+  const tracksEl = $('#ptracks');
+  tracksEl.innerHTML = list.length ? tracklistHtml(list) : `<p class="muted" style="margin:0">${t('tracklist_empty')}</p>`;
+  const ctr = $('#pcontrols');
+  const msg = (html) => { $('#pmsg').innerHTML = html ? `<div class="pnote">${html}</div>` : ''; };
+
+  if (!isMatched(r) || !SP.connected()) {
+    ctr.innerHTML = isMatched(r) ? `<a class="btn spotify" href="${esc(r.spotify.url)}" target="_blank" rel="noopener">▶ ${t('sp_open')}</a>` : '';
+    msg(SP.connected() ? t('player_not_matched') : `${t('player_connect')} <a href="#/spotify">${t('sp_connect')}</a>`);
+    return;
+  }
+  ctr.innerHTML = sides.map((sd) => `<button class="btn side" data-side="${sd.s}">▶ ${t('side', { s: sd.s })}</button>`).join('')
+    + `<button class="btn ghost" id="ppause" disabled>❚❚</button>`;
+
+  let current = null; let lastSeenIdx = -1;
+  const play = async (sideLetter) => {
+    const sd = sides.find((x) => x.s === sideLetter); if (!sd) return;
+    if (!SP.can('user-modify-playback-state')) {
+      msg(`${t('player_reconnect')} <button class="btn spotify small" id="reauth">${t('sp_connect')}</button>`);
+      $('#reauth').onclick = () => SP.login();
+      return;
+    }
+    crackle();
+    try {
+      await SP.api('/me/player/play', { method: 'PUT', body: JSON.stringify({ uris: sd.part.map((x) => x.uri) }) });
+    } catch (e) {
+      if (e.status === 404) { msg(`${t('player_no_device')} <a class="btn spotify small" href="${esc(r.spotify.url)}" target="_blank" rel="noopener">${t('open_spotify')}</a>`); return; }
+      if (e.status === 403) { msg(t('player_premium')); return; }
+      msg(esc(t('err', { m: e.message }))); return;
+    }
+    msg('');
+    current = sd; lastSeenIdx = -1;
+    logPlay(r);
+    vinyl.classList.add('spinning');
+    $('#pside').textContent = t('side', { s: sd.s });
+    $('#ppause').disabled = false;
+    stopPlayerPoll();
+    playerTimer = setInterval(poll, 2500);
+  };
+  const flipPrompt = () => {
+    stopPlayerPoll();
+    vinyl.classList.remove('spinning');
+    const next = sides[sides.indexOf(current) + 1];
+    SP.api('/me/player/pause', { method: 'PUT' }).catch(() => {});
+    msg(`<b>${next ? t('flip_title', { s: current.s }) : t('end_title')}</b><br>${next ? t('flip_text') : ''}
+      <div class="row" style="justify-content:center;margin-top:10px">${next ? `<button class="btn" id="flip">${t('flip_btn', { s: next.s })}</button>` : `<button class="btn" id="again">${t('play_again')}</button>`}</div>`);
+    if ($('#flip')) $('#flip').onclick = () => { $('#platter').classList.add('flipping'); setTimeout(() => $('#platter').classList.remove('flipping'), 900); play(next.s); };
+    if ($('#again')) $('#again').onclick = () => play(sides[0].s);
+  };
+  async function poll() {
+    if (!location.hash.startsWith('#/play/')) { stopPlayerPoll(); return; }
+    let st;
+    try { st = await SP.api('/me/player/currently-playing'); } catch (e) { return; }
+    const uris = current.part.map((x) => x.uri);
+    const item = st && st.item;
+    const idx = item ? uris.indexOf(item.uri) : -1;
+    if (item && idx >= 0) {
+      lastSeenIdx = Math.max(lastSeenIdx, idx);
+      $('#ptitle').textContent = item.name;
+      $('#pside').textContent = `${t('side', { s: current.s })} · ${current.s}${idx + 1}`;
+      $('#pbar').style.width = ((st.progress_ms || 0) / (item.duration_ms || 1) * 100) + '%';
+      $$('#ptracks li').forEach((li) => li.classList.toggle('playing', li.dataset.uri === item.uri));
+      vinyl.classList.toggle('spinning', !!st.is_playing);
+      $('#ppause').textContent = st.is_playing ? '❚❚' : '▶';
+      if (!st.is_playing && idx === uris.length - 1 && (st.progress_ms || 0) < 1500) flipPrompt();
+    } else if (lastSeenIdx === uris.length - 1 || (lastSeenIdx >= 0 && (!item || idx < 0))) {
+      flipPrompt(); // the side ran out, or Spotify moved on to something else
+    }
+  }
+  ctr.onclick = async (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.side) return play(b.dataset.side);
+    if (b.id === 'ppause') {
+      const playing = vinyl.classList.contains('spinning');
+      try { await SP.api(playing ? '/me/player/pause' : '/me/player/play', { method: 'PUT' }); } catch (err) { /* ignore */ }
+      vinyl.classList.toggle('spinning', !playing); b.textContent = playing ? '▶' : '❚❚';
+    }
+  };
+}
+
+// ---------- Barcode scanner (camera) ----------
+async function scanBarcode() {
+  const ov = document.createElement('div');
+  ov.className = 'scanner';
+  ov.innerHTML = `<video playsinline muted></video><div class="frame"></div><p>${t('scan_hint')}</p><button class="btn ghost" id="scanclose">${t('close')}</button>`;
+  document.body.appendChild(ov);
+  const video = $('video', ov);
+  let stream = null, stopped = false, zx = null;
+  const stop = () => { stopped = true; if (zx) try { zx.stop(); } catch (e) { /* */ } if (stream) stream.getTracks().forEach((tr) => tr.stop()); ov.remove(); };
+  $('#scanclose', ov).onclick = stop;
+  return new Promise(async (resolve) => {
+    const done = (code) => { if (stopped) return; stop(); resolve(code); };
+    $('#scanclose', ov).onclick = () => { stop(); resolve(null); };
+    try {
+      if ('BarcodeDetector' in window) {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+        video.srcObject = stream; await video.play();
+        const det = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
+        const loop = async () => {
+          if (stopped) return;
+          try { const codes = await det.detect(video); if (codes.length) return done(codes[0].rawValue); } catch (e) { /* keep trying */ }
+          requestAnimationFrame(loop);
+        };
+        loop();
+      } else {
+        if (!window.ZXingBrowser) await new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'vendor/zxing-browser.min.js'; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); });
+        const reader = new window.ZXingBrowser.BrowserMultiFormatReader();
+        zx = await reader.decodeFromConstraints({ video: { facingMode: 'environment' } }, video, (res) => { if (res) done(res.getText()); });
+      }
+    } catch (e) { toast(t('camera_error')); stop(); resolve(null); }
+  });
+}
+
+// ---------- Deep dives ----------
+const DIVES = {
+  jazz: { name: 'Jazz', intro: 'dive_jazz', albums: [
+    ['Miles Davis', 'Kind of Blue', 1959, 'Modal jazz at its most spacious: sketches handed out in the studio, mostly first takes.'],
+    ['John Coltrane', 'A Love Supreme', 1965, 'A four-part suite and a spiritual statement, recorded in a single December session.'],
+    ['The Dave Brubeck Quartet', 'Time Out', 1959, 'Odd time signatures that became hits, starting with "Take Five" in 5/4.'],
+    ['Charles Mingus', 'Mingus Ah Um', 1959, 'Gospel, blues and protest in one record, with "Goodbye Pork Pie Hat" and "Fables of Faubus".'],
+    ['Thelonious Monk', 'Brilliant Corners', 1957, 'The title piece was so hard to play that the final take was edited together from several.'],
+    ['Bill Evans Trio', 'Sunday at the Village Vanguard', 1961, 'A trio that truly conversed, caught live days before bassist Scott LaFaro died.'],
+    ['Art Blakey & the Jazz Messengers', "Moanin'", 1959, 'Hard bop with a gospel call-and-response that you can hum after one listen.'],
+    ['Herbie Hancock', 'Head Hunters', 1973, 'Jazz meets funk and synthesizers; "Chameleon" opens side A.'],
+  ] },
+  bossa: { name: 'Bossa Nova', intro: 'dive_bossa', albums: [
+    ['João Gilberto', 'Chega de Saudade', 1959, 'The record that started it all: a quiet voice and a new guitar beat.'],
+    ['Stan Getz & João Gilberto', 'Getz/Gilberto', 1964, 'Took bossa nova around the world with "The Girl from Ipanema".'],
+    ['Antônio Carlos Jobim', 'Wave', 1967, 'Jobim as an arranger of moods, lush strings and space.'],
+    ['Elis Regina & Antônio Carlos Jobim', 'Elis & Tom', 1974, 'Recorded in Los Angeles; home of the definitive "Águas de Março".'],
+    ['Nara Leão', 'Nara', 1964, 'The "muse of bossa nova" steps out with samba de morro and protest songs.'],
+    ['Sérgio Mendes & Brasil \'66', 'Herb Alpert Presents Sérgio Mendes & Brasil \'66', 1966, 'Bossa goes pop with "Mas Que Nada".'],
+  ] },
+  mpb: { name: 'MPB', intro: 'dive_mpb', albums: [
+    ['Milton Nascimento & Lô Borges', 'Clube da Esquina', 1972, 'A double album from Minas Gerais that mixes Beatles, choirs and the mountains.'],
+    ['Novos Baianos', 'Acabou Chorare', 1972, 'Rock meets samba and choro, nudged along by João Gilberto.'],
+    ['Various', 'Tropicália ou Panis et Circencis', 1968, 'The manifesto record of Tropicália, with Caetano, Gil, Gal and Os Mutantes.'],
+    ['Os Mutantes', 'Os Mutantes', 1968, 'Psychedelia from São Paulo, playful and fearless.'],
+    ['Caetano Veloso', 'Transa', 1972, 'Recorded in exile in London, half in English, half in Portuguese.'],
+    ['Chico Buarque', 'Construção', 1971, 'The title song builds a life in proparoxytone rhymes, under censorship.'],
+    ['Jorge Ben', 'A Tábua de Esmeralda', 1974, 'Alchemy, samba and soul on acoustic guitar.'],
+    ['Gal Costa', 'Fa-Tal: Gal a Todo Vapor', 1971, 'A live show that became the soundtrack of a generation.'],
+  ] },
+  soul: { name: 'Soul & Funk', intro: 'dive_soul', albums: [
+    ['Marvin Gaye', "What's Going On", 1971, 'A song cycle about war, ecology and faith, flowing track to track.'],
+    ['Aretha Franklin', 'I Never Loved a Man the Way I Love You', 1967, 'Aretha at Atlantic, opening with "Respect".'],
+    ['Stevie Wonder', 'Songs in the Key of Life', 1976, 'A double LP plus a bonus EP, at the peak of his run.'],
+    ['Curtis Mayfield', 'Super Fly', 1972, 'A soundtrack that outgrew its film, with "Pusherman" and "Freddie\'s Dead".'],
+    ['Sly & the Family Stone', "There's a Riot Goin' On", 1971, 'Dark, murky funk that set the tone for the decade.'],
+    ['Bill Withers', 'Just as I Am', 1971, 'A factory worker\'s debut, with "Ain\'t No Sunshine".'],
+    ['Funkadelic', 'Maggot Brain', 1971, 'Opens with a ten-minute guitar solo by Eddie Hazel.'],
+    ['Tim Maia', 'Tim Maia Racional, Vol. 1', 1975, 'Brazilian funk from his cult period; long out of print and hunted on vinyl.'],
+  ] },
+  rock: { name: 'Rock', intro: 'dive_rock', albums: [
+    ['The Velvet Underground & Nico', 'The Velvet Underground & Nico', 1967, 'Sold few copies at first; famously, everyone who bought one started a band.'],
+    ['The Beatles', 'Abbey Road', 1969, 'The last album they recorded together; side B is one long medley.'],
+    ['Pink Floyd', 'The Dark Side of the Moon', 1973, 'Built to be heard as one piece; spent years on the charts.'],
+    ['Led Zeppelin', 'Led Zeppelin IV', 1971, 'No title on the sleeve, just four symbols.'],
+    ['David Bowie', 'The Rise and Fall of Ziggy Stardust and the Spiders from Mars', 1972, 'A concept album about a rock star from outer space.'],
+    ['The Rolling Stones', 'Exile on Main St.', 1972, 'A double album recorded partly in a villa basement in France.'],
+    ['Fleetwood Mac', 'Rumours', 1977, 'Breakups inside the band turned into some of the best-selling songs ever.'],
+    ['Television', 'Marquee Moon', 1977, 'Two guitars weaving around each other, from the New York punk scene.'],
+  ] },
+  reggae: { name: 'Reggae', intro: 'dive_reggae', albums: [
+    ['The Wailers', 'Catch a Fire', 1973, 'The first album pressed for an international audience; the first sleeve opened like a Zippo lighter.'],
+    ['Various', 'The Harder They Come', 1972, 'The film soundtrack that introduced reggae to many outside Jamaica.'],
+    ['Toots & the Maytals', 'Funky Kingston', 1973, 'Gospel-charged reggae and soul.'],
+    ['Burning Spear', 'Marcus Garvey', 1975, 'Roots reggae with a message, deep and hypnotic.'],
+    ['Bob Marley & the Wailers', 'Exodus', 1977, 'Recorded in London after an attempt on Marley\'s life.'],
+    ['Peter Tosh', 'Legalize It', 1976, 'His solo debut, as direct as its title.'],
+  ] },
+};
+
+const shelfHas = (artist, title) => RECORDS.find((r) => norm(r.title) === norm(title) && (norm(r.artist).includes(norm(artist).split(' ')[0]) || norm(artist).includes(norm(r.artist).split(' ')[0])));
+const DIVE_COVERS = JSON.parse(localStorage.getItem('sulco.divecovers') || '{}');
+
+function renderDives() {
+  view().innerHTML = `<a class="back" href="#/more">‹ ${t('tab_more')}</a><span class="eyebrow">${t('dives_eyebrow')}</span><h1>${t('dives_title')}</h1>
+    <p class="muted">${t('dives_intro')}</p>
+    <div class="dive-grid">${Object.entries(DIVES).map(([k, d]) => { const have = d.albums.filter(([a, ti]) => shelfHas(a, ti)).length;
+      return `<a class="dive-card" href="#/dive/${k}"><b>${esc(d.name)}</b><span>${t('dive_progress', { a: have, b: d.albums.length })}</span><div class="progress"><div style="width:${have / d.albums.length * 100}%;background:var(--teal)"></div></div></a>`; }).join('')}</div>`;
+}
+
+async function renderDive(key) {
+  const d = DIVES[key]; if (!d) { location.hash = '#/dives'; return; }
+  const draw = () => {
+    view().innerHTML = `<a class="back" href="#/dives">‹ ${t('dives_title')}</a><span class="eyebrow">${t('dives_eyebrow')}</span><h1>${esc(d.name)}</h1>
+      <p class="muted">${t(d.intro)}</p>
+      <ol class="dive-list">${d.albums.map(([a, ti, y, note], i) => { const have = shelfHas(a, ti);
+        const img = DIVE_COVERS[a + '|' + ti];
+        return `<li><div class="cover"><div class="ph"><b>${esc(ti)}</b><i>${esc(a)}</i></div>${img ? `<img src="${esc(img)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</div>
+          <div><span class="eyebrow">${i + 1} · ${y}</span><h3>${esc(ti)}</h3><p class="dartist">${esc(a)}</p><p>${esc(note)}</p>
+          ${have ? (have.status === 'wish' ? `<a class="btn ghost small" href="#/lp/${have.id}">♥ ${t('in_wishlist')}</a>` : `<a class="btn secondary small" href="#/lp/${have.id}">✓ ${t('on_your_shelf')}</a>`)
+            : `<button class="btn small" data-add="${i}">♥ ${t('add_wish')}</button> <button class="btn ghost small" data-own="${i}">${t('i_have_it')}</button>`}</div></li>`; }).join('')}</ol>`;
+    $('.dive-list').onclick = async (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      const [a, ti, y] = d.albums[+(b.dataset.add ?? b.dataset.own)];
+      const r = newRecord({ artist: a, title: ti, year: y, genre: d.name, status: b.dataset.add !== undefined ? 'wish' : 'owned', cover: DIVE_COVERS[a + '|' + ti] || '', coverSource: 'mb' });
+      await saveRecord(r);
+      toast(r.status === 'wish' ? t('added_wish') : t('added'));
+      draw();
+      enrichRecord(r).then(() => fetchCredits(r)).catch(() => {});
+      if (SP.connected() && prefs.autoMatch) matchRecord(r).then(() => scheduleMirror()).catch(() => {});
+    };
+  };
+  draw();
+  // fetch covers lazily (MusicBrainz asks for ~1 request per second)
+  for (const [a, ti] of d.albums) {
+    const k = a + '|' + ti;
+    if (DIVE_COVERS[k] || !location.hash.endsWith('/dive/' + key)) continue;
+    try {
+      const q = `releasegroup:"${ti.replace(/"/g, '')}" AND artist:"${a.replace(/"/g, '').split(' & ')[0]}"`;
+      const j = await mb('release-group?' + new URLSearchParams({ query: q, limit: '1' }));
+      const g = j['release-groups']?.[0];
+      if (g) { DIVE_COVERS[k] = `https://coverartarchive.org/release-group/${g.id}/front-250`; localStorage.setItem('sulco.divecovers', JSON.stringify(DIVE_COVERS)); if (location.hash.endsWith('/dive/' + key)) draw(); }
+    } catch (e) { /* offline */ }
+  }
+}
+
+// ---------- Musicians in common ----------
+function peopleIndex() {
+  const m = new Map();
+  owned().forEach((r) => (r.credits || []).forEach((c) => {
+    if (!m.has(c.id)) m.set(c.id, { id: c.id, name: c.name, recs: [], roles: new Set() });
+    const p = m.get(c.id); if (!p.recs.includes(r)) p.recs.push(r); c.roles.forEach((x) => p.roles.add(x));
+  }));
+  return [...m.values()].sort((a, b) => b.recs.length - a.recs.length || a.name.localeCompare(b.name));
+}
+function renderPeople() {
+  const ppl = peopleIndex();
+  const common = ppl.filter((p) => p.recs.length > 1);
+  view().innerHTML = `<a class="back" href="#/more">‹ ${t('tab_more')}</a><span class="eyebrow">${t('credits_eyebrow')}</span><h1>${t('musicians_common')}</h1>
+    <p class="muted">${t('musicians_intro')}</p>
+    ${common.length ? `<div class="people">${common.map((p) => `<a href="#/person/${esc(p.id)}" class="person"><b>${esc(p.name)}</b><span>${esc([...p.roles].slice(0, 3).join(', '))}</span><em>${t('on_n_records', { n: p.recs.length })}</em></a>`).join('')}</div>`
+      : `<p class="muted">${ppl.length ? t('musicians_none') : t('musicians_loading')}</p>`}`;
+}
+function renderPerson(pid) {
+  const p = peopleIndex().find((x) => x.id === pid) || { name: '', recs: RECORDS.filter((r) => (r.credits || []).some((c) => c.id === pid)), roles: new Set() };
+  const name = p.name || (p.recs[0]?.credits.find((c) => c.id === pid)?.name) || '';
+  view().innerHTML = `<a class="back" href="#/people">‹ ${t('musicians_common')}</a><span class="eyebrow">${esc([...p.roles].join(' · '))}</span><h1>${esc(name)}</h1>
+    <p class="muted">${t('person_on', { n: p.recs.length })}</p>
+    <div class="shelf">${p.recs.map((r) => `<a class="lp" href="#/lp/${r.id}">${coverHtml(r)}<div class="t">${esc(r.title)}</div><div class="a">${esc(r.artist)} · ${esc((r.credits.find((c) => c.id === pid)?.roles || []).join(', '))}</div></a>`).join('')}</div>
+    <p style="margin-top:20px"><a class="btn ghost small" href="https://musicbrainz.org/artist/${esc(pid)}" target="_blank" rel="noopener">MusicBrainz ↗</a></p>`;
+}
+
+// ---------- Inventory (print / PDF) ----------
+function renderPrint() {
+  document.body.classList.add('print-mode');
+  const mode = prefs.printMode || 'owned';
+  const list = filteredForPrint(mode);
+  const total = list.reduce((a, r) => a + recValue(r), 0);
+  view().innerHTML = `
+    <div class="noprint row" style="justify-content:space-between;margin-bottom:16px">
+      <a class="back" href="#/more">‹ ${t('tab_more')}</a>
+      <div class="row"><select id="pmode2" style="width:auto">
+        <option value="owned">${t('f_owned')}</option><option value="sale">${t('for_sale_trade')}</option><option value="wish">${t('f_wish')}</option></select>
+        <button class="btn" id="doprint">${t('print_btn')}</button></div>
+    </div>
+    <div class="inventory">
+      <header><div><h1>${t('inv_title')}</h1><p>${esc(BRAND.name)} · ${fmtDate(Date.now())}</p></div>
+        <div class="inv-tot"><b>${list.length}</b> ${t('st_records')}<br>${total ? `<b>${money(total)}</b> ${t('est_value')}` : ''}</div></header>
+      <table><thead><tr><th></th><th>${t('f_artist')} / ${t('f_title')}</th><th>${t('f_year')}</th><th>${t('f_label')}</th><th>${t('k_condition')}</th><th>${t('value_title')}</th></tr></thead>
+      <tbody>${list.map((r) => `<tr><td>${(r.photo || r.cover) ? `<img src="${esc(r.photo || r.cover)}" alt="">` : ''}</td>
+        <td><b>${esc(r.title)}</b><br>${esc(r.artist)}${r.forSale ? ` · ${t('for_sale')}` : ''}${r.forTrade ? ` · ${t('for_trade')}` : ''}</td><td>${esc(r.year || '')}</td>
+        <td>${esc(r.label || '')}${r.catalogNo ? '<br>' + esc(r.catalogNo) : ''}</td><td>${esc(r.condition)} / ${esc(r.sleeveGrade || r.condition)}</td>
+        <td>${r.forSale && r.askPrice ? money(r.askPrice) : recValue(r) ? money(recValue(r)) : '—'}</td></tr>`).join('')}</tbody></table>
+    </div>`;
+  $('#pmode2').value = mode;
+  $('#pmode2').onchange = (e) => { prefs.printMode = e.target.value; savePrefs(); renderPrint(); };
+  $('#doprint').onclick = () => window.print();
+}
+function filteredForPrint(mode) {
+  const by = (a, b) => surnameKey(a.artist).localeCompare(surnameKey(b.artist)) || (a.year || 0) - (b.year || 0);
+  if (mode === 'sale') return owned().filter((r) => r.forSale || r.forTrade).sort(by);
+  if (mode === 'wish') return RECORDS.filter((r) => r.status === 'wish').sort((a, b) => (b.priority || 0) - (a.priority || 0) || by(a, b));
+  return owned().sort(by);
 }
 
 // ---------- Spotify screen ----------
@@ -1305,8 +1758,13 @@ function wireGrowth() {
 function renderMore() {
   const o = owned();
   const ms = o.reduce((a, r) => a + (r.spotify?.trackList || []).reduce((b, tr) => b + (tr.ms || 0), 0), 0);
-  const valued = o.filter((r) => +r.value > 0);
-  const value = valued.reduce((a, r) => a + +r.value, 0);
+  const valued = o.filter((r) => recValue(r) > 0);
+  const value = valued.reduce((a, r) => a + recValue(r), 0);
+  const plays = RECORDS.flatMap((r) => (r.plays || []).map((ts) => ({ r, ts }))).sort((a, b) => b.ts - a.ts).slice(0, 8);
+  const forgotten = [...o].sort((a, b) => ((a.plays || []).slice(-1)[0] || a.addedAt || 0) - ((b.plays || []).slice(-1)[0] || b.addedAt || 0)).slice(0, 8);
+  const selling = o.filter((r) => r.forSale || r.forTrade);
+  const common = peopleIndex().filter((p) => p.recs.length > 1).slice(0, 8);
+  const folders = allFolders();
   const paid = o.reduce((a, r) => a + (+r.pricePaid || 0), 0);
   const styles = new Map(); o.forEach((r) => { const k = r.genre || t('no_genre'); if (!styles.has(k)) styles.set(k, []); styles.get(k).push(r); });
   const styleRows = [...styles].sort((a, b) => b[1].length - a[1].length);
@@ -1333,6 +1791,28 @@ function renderMore() {
       <div class="section-head" style="margin:18px 0 8px"><h3>${esc(style)} <span class="eyebrow">· ${recs.length}</span></h3>
         ${plFor(style) ? `<a class="eyebrow sp-link" href="https://open.spotify.com/playlist/${esc(plFor(style).id)}" target="_blank" rel="noopener">♫ ${t('on_spotify')}</a>` : ''}</div>
       <div class="gallery mini">${recs.map((r) => `<a href="#/lp/${r.id}">${coverHtml(r, { plain: true })}</a>`).join('')}</div></div>`).join('') || `<p class="muted">${t('no_data')}</p>`}
+
+    <h2>${t('diary')}</h2>
+    ${plays.length ? `<ul class="diary">${plays.map(({ r, ts }) => `<li><a href="#/lp/${r.id}">${coverHtml(r, { plain: true })}<div><b>${esc(r.title)}</b><span>${esc(r.artist)}</span></div><time>${new Date(ts).toLocaleDateString(locale(), { month: 'short', day: 'numeric' })}</time></a></li>`).join('')}</ul>` : `<p class="muted">${t('diary_empty')}</p>`}
+    ${o.length > 3 ? `<div class="section-head" style="margin-top:20px"><h3>${t('forgotten')}</h3></div><p class="muted" style="margin-top:-6px">${t('forgotten_text')}</p>
+      <div class="gallery mini">${forgotten.map((r) => `<a href="#/lp/${r.id}">${coverHtml(r, { plain: true })}</a>`).join('')}</div>` : ''}
+
+    <div class="section-head"><h2>${t('musicians_common')}</h2><a class="eyebrow" href="#/people">${t('see_all')} ›</a></div>
+    ${common.length ? `<div class="people">${common.map((p) => `<a href="#/person/${esc(p.id)}" class="person"><b>${esc(p.name)}</b><span>${esc([...p.roles].slice(0, 2).join(', '))}</span><em>${t('on_n_records', { n: p.recs.length })}</em></a>`).join('')}</div>` : `<p class="muted">${t('musicians_loading')}</p>`}
+
+    <div class="section-head"><h2>${t('dives_title')}</h2><a class="eyebrow" href="#/dives">${t('see_all')} ›</a></div>
+    <div class="chips">${Object.entries(DIVES).map(([k, d]) => `<a class="chip dive-chip" href="#/dive/${k}">${esc(d.name)}</a>`).join('')}</div>
+
+    <h2>${t('for_sale_trade')}</h2>
+    ${selling.length ? `<div class="results">${selling.map((r) => `<a class="result" href="#/lp/${r.id}">${coverHtml(r, { plain: true })}<div><b>${esc(r.title)}</b><br><span class="muted">${esc(r.artist)} · ${esc(r.condition)}/${esc(r.sleeveGrade || r.condition)}</span></div>
+      <span class="src">${[r.forSale && (r.askPrice ? money(r.askPrice) : t('for_sale')), r.forTrade && t('for_trade')].filter(Boolean).join(' · ')}</span></a>`).join('')}</div>
+      <div class="row" style="margin-top:12px"><button class="btn secondary small" id="sharesale">${t('share_list')}</button><a class="btn ghost small" href="#/print" id="printsale">${t('inv_pdf')}</a></div>` : `<p class="muted">${t('sale_empty')}</p>`}
+
+    <h2>${t('inventory')}</h2>
+    <p class="muted">${t('inv_text')}</p>
+    <a class="btn secondary" href="#/print">${t('inv_pdf')}</a>
+
+    ${folders.length ? `<h2>${t('f_folders')}</h2><div class="chips">${folders.map((f) => `<span class="chip">📁 ${esc(f)} <button class="xbtn" data-delfolder="${esc(f)}" aria-label="${t('delete')}">×</button></span>`).join('')}</div>` : ''}
 
     <h2>${t('decades')}</h2><div class="bars">${bars(decades)}</div>
     <h2>${t('top_artists')}</h2><div class="bars">${bars(count((r) => r.artist))}</div>
@@ -1361,6 +1841,18 @@ function renderMore() {
     </div>
     <p style="margin-top:28px"><small>${esc(BRAND.name)} · ${t('about')}</small></p>`;
   wireGrowth();
+  if ($('#printsale')) $('#printsale').onclick = () => { prefs.printMode = 'sale'; savePrefs(); };
+  if ($('#sharesale')) $('#sharesale').onclick = async () => {
+    const text = t('share_head', { app: BRAND.name }) + '\n' + selling.map((r) => `• ${r.artist} – ${r.title}${r.year ? ' (' + r.year + ')' : ''} · ${r.condition}/${r.sleeveGrade || r.condition}${r.forSale && r.askPrice ? ' · ' + money(r.askPrice) : ''}${r.forTrade ? ' · ' + t('for_trade') : ''}`).join('\n');
+    if (navigator.share) { try { await navigator.share({ text }); return; } catch (e) { /* cancelled */ } }
+    await navigator.clipboard.writeText(text); toast(t('copied'));
+  };
+  $$('[data-delfolder]').forEach((b) => { b.onclick = async () => {
+    const f = b.dataset.delfolder;
+    for (const r of RECORDS.filter((x) => (x.folders || []).includes(f))) { r.folders = r.folders.filter((x) => x !== f); await saveRecord(r); }
+    if (prefs.genre === '📁 ' + f) { prefs.genre = ''; savePrefs(); }
+    renderMore();
+  }; });
   $('#lang').value = prefs.lang;
   $('#cur').value = currency();
   $('#lang').onchange = (e) => { prefs.lang = e.target.value; savePrefs(); applyChrome(); renderMore(); };
