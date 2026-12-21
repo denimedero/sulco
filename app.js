@@ -3,7 +3,7 @@
    login uses Authorization Code + PKCE (no server, no client secret). */
 'use strict';
 
-const BRAND = window.BRAND || { name: 'Sulco', tagline: '', playlistPrefix: 'Sulco' };
+const BRAND = window.BRAND || { name: 'Longplayers', playlistPrefix: 'Longplayers' };
 
 // ---------- utils ----------
 const $ = (sel, root = document) => root.querySelector(sel);

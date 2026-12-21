@@ -1,4 +1,4 @@
-# Sulco · vinyl shelf
+# Longplayers · vinyl shelf
 
 Live: https://denimedero.github.io/sulco/
 
