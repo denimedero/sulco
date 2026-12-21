@@ -3,7 +3,7 @@
 window.LANGS = { en: 'English', pt: 'Português' };
 window.STRINGS = {
   en: {
-    tab_shelf: 'Shelf', tab_add: 'Add', tab_spotify: 'Spotify', tab_more: 'Collection',
+    tagline: 'vinyl shelf', tab_shelf: 'Shelf', tab_add: 'Add', tab_spotify: 'Spotify', tab_more: 'Collection',
     today_eyebrow: 'On the turntable today', today_shuffle: 'Pull another', today_open: 'Open sleeve',
     crate_title: 'Dig the crate', crate_hint: 'swipe to flip',
     shelf_title: 'The shelf', search_ph: 'Search artist, album, label…',
@@ -68,7 +68,7 @@ window.STRINGS = {
     decade_label: '{d}s',
   },
   pt: {
-    tab_shelf: 'Estante', tab_add: 'Adicionar', tab_spotify: 'Spotify', tab_more: 'Coleção',
+    tagline: 'estante de vinil', tab_shelf: 'Estante', tab_add: 'Adicionar', tab_spotify: 'Spotify', tab_more: 'Coleção',
     today_eyebrow: 'Hoje na vitrola', today_shuffle: 'Tirar outro', today_open: 'Abrir a capa',
     crate_title: 'Garimpe o caixote', crate_hint: 'deslize para folhear',
     shelf_title: 'A estante', search_ph: 'Buscar artista, disco, selo…',

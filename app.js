@@ -61,7 +61,7 @@ const fmtDate = (ms) => new Date(ms).toLocaleDateString(locale());
 function decadeLabel(d) { return t('decade_label', { d: d < 2000 ? String(d).slice(-2) : String(d) }); }
 function applyChrome() {
   document.documentElement.lang = lang();
-  document.title = BRAND.name + (BRAND.tagline ? ' · ' + BRAND.tagline : '');
+  document.title = BRAND.name + ' · ' + t('tagline');
   $('#brandname').textContent = BRAND.name;
   const tabs = { shelf: 'tab_shelf', add: 'tab_add', spotify: 'tab_spotify', more: 'tab_more' };
   $$('.tabbar a').forEach((a) => { a.lastChild.textContent = t(tabs[a.dataset.tab]); });
