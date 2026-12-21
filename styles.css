@@ -418,3 +418,7 @@ body.room .brand { color: var(--paper); }
 body.room .topbar { border-color: rgba(255,255,255,.08); backdrop-filter: none; }
 .pnote .btn:not(.spotify) { background: var(--paper); color: var(--ink); }
 .back + .eyebrow { display: block; margin-top: 14px; }
+/* selects: own chevron with breathing room on the right */
+select { -webkit-appearance: none; appearance: none; padding-right: 44px !important; cursor: pointer;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1.5l5 5 5-5' fill='none' stroke='%234a3b2f' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  background-repeat: no-repeat; background-position: right 18px center; background-size: 12px 8px; }
