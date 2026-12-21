@@ -39,7 +39,7 @@ const CONDITIONS = ['M', 'NM', 'VG+', 'VG', 'G+', 'G', 'F/P'];
 const PREF_KEY = 'sulco.prefs';
 const prefs = Object.assign({
   shelfView: 'grid', sort: 'artist', filter: 'owned', genre: '',
-  clientId: '', lang: 'auto', sound: true,
+  clientId: '', lang: 'en', sound: true,
   playlistMode: 'full', tracksPerAlbum: 3,
   byGenre: false, byDecade: false, includeWish: false,
   playlists: {}, autoMatch: true, insertKind: 'back',

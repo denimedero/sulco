@@ -1,4 +1,4 @@
-/* Textos da interface. Inglês é o padrão; português entra sozinho em aparelhos em pt.
+/* Textos da interface. Inglês é o padrão; cada pessoa pode trocar o idioma em Collection › Settings.
    Para adicionar um idioma, copie o bloco "en", traduza e registre em LANGS. */
 window.LANGS = { en: 'English', pt: 'Português' };
 window.STRINGS = {
@@ -58,7 +58,7 @@ window.STRINGS = {
     lib_title: 'Library', lib_intro: 'Saves the records found to your Spotify Library (Albums).', lib_btn: 'Save {n} album(s) to my library', lib_done: 'Albums saved to your library',
     err: 'Error: {m}',
     more_title: 'Your collection in numbers', artists: 'artists', genres: 'Genres', decades: 'Decades', top_artists: 'Most collected artists', no_data: 'No data yet.',
-    settings: 'Settings', language: 'Language', lang_auto: 'Automatic', sound: 'Needle crackle when opening a record',
+    settings: 'Settings', language: 'Language', lang_auto: 'Match my device', sound: 'Needle crackle when opening a record',
     install: 'Install the app', install_ios: 'On iPhone/iPad: open this page in Safari, tap <b>Share</b> and then <b>Add to Home Screen</b>.',
     install_android: 'On Android: tap the button below, or open the Chrome menu (⋮) and choose <b>Install app</b>.', install_btn: 'Install',
     installed: 'Installed on this device.',
@@ -123,7 +123,7 @@ window.STRINGS = {
     lib_title: 'Biblioteca', lib_intro: 'Salva os discos encontrados na sua Biblioteca do Spotify (Álbuns).', lib_btn: 'Salvar {n} álbum(ns) na biblioteca', lib_done: 'Álbuns salvos na sua biblioteca',
     err: 'Erro: {m}',
     more_title: 'Sua coleção em números', artists: 'artistas', genres: 'Gêneros', decades: 'Décadas', top_artists: 'Artistas com mais discos', no_data: 'Sem dados ainda.',
-    settings: 'Ajustes', language: 'Idioma', lang_auto: 'Automático', sound: 'Chiado da agulha ao abrir um disco',
+    settings: 'Ajustes', language: 'Idioma', lang_auto: 'Igual ao aparelho', sound: 'Chiado da agulha ao abrir um disco',
     install: 'Instalar o app', install_ios: 'No iPhone/iPad: abra esta página no Safari, toque em <b>Compartilhar</b> e depois em <b>Adicionar à Tela de Início</b>.',
     install_android: 'No Android: toque no botão abaixo, ou abra o menu do Chrome (⋮) e escolha <b>Instalar app</b>.', install_btn: 'Instalar',
     installed: 'Instalado neste aparelho.',

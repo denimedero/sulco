@@ -4,7 +4,7 @@ Live: https://denimedero.github.io/sulco/
 
 A web app (PWA) to catalog vinyl LPs, read their sleeves and inserts, and turn the shelf into Spotify playlists.
 Installs on iPhone/iPad (Safari › Share › Add to Home Screen) and Android (Chrome › Install app).
-English by default; Portuguese is picked automatically on Portuguese devices (or in Collection › Settings).
+English by default; each user can switch language (or match their device) in Collection › Settings.
 
 ## Features
 - **Shelf**: "on the turntable today" pick, a crate you flip through with a swipe, grid/list shelf with search, genre filters, collection and wishlist.
