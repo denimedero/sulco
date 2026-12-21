@@ -487,7 +487,7 @@ function currency() {
 }
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'BRL', 'JPY', 'CAD', 'AUD', 'MXN', 'ARS'];
 function money(n) {
-  try { return new Intl.NumberFormat(locale(), { style: 'currency', currency: currency(), maximumFractionDigits: n >= 1000 ? 0 : 2 }).format(n || 0); }
+  try { return new Intl.NumberFormat(navigator.language || locale(), { style: 'currency', currency: currency(), maximumFractionDigits: n >= 1000 ? 0 : 2 }).format(n || 0); }
   catch (e) { return currency() + ' ' + (n || 0); }
 }
 function discogsUrl(r) {
