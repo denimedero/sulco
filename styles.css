@@ -422,3 +422,8 @@ select { -webkit-appearance: none; appearance: none; padding-right: 44px !import
 .value-card .field > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
 .value-card .field > span { letter-spacing: .6px; }
 .value-card > small { display: block; margin-top: 8px; }
+/* serif hierarchy: titles carry weight, artists sit lighter (Fraunces variable 100-900) */
+.detail-head .artist { font-weight: 300; font-size: 22px; }
+.dive-list .dartist { font: italic 300 18px/1.2 var(--serif); }
+.now p { font: italic 300 19px/1.2 var(--serif); }
+.today .txt p { font-family: var(--serif); font-weight: 300; font-style: italic; font-size: 18px; }
