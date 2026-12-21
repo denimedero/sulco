@@ -41,8 +41,9 @@ const prefs = Object.assign({
   shelfView: 'grid', sort: 'artist', filter: 'owned', genre: '',
   clientId: '', lang: 'en', sound: true,
   playlistMode: 'full', tracksPerAlbum: 3,
-  byGenre: false, byDecade: false, includeWish: false,
-  playlists: {}, autoMatch: true, insertKind: 'back',
+  byGenre: true, byDecade: false, includeWish: false,
+  playlists: {}, playlistMeta: {}, autoMatch: true, autoMirror: true, insertKind: 'back',
+  currency: '', lastSync: 0,
 }, JSON.parse(localStorage.getItem(PREF_KEY) || '{}'));
 const savePrefs = () => localStorage.setItem(PREF_KEY, JSON.stringify(prefs));
 
@@ -129,6 +130,7 @@ function crackle() {
 
 // ---------- Spotify (PKCE) ----------
 const SP = {
+  clientId() { return prefs.clientId || BRAND.spotifyClientId || ''; },
   scopes: 'playlist-modify-private playlist-modify-public user-library-modify',
   redirectUri() { return location.origin + location.pathname; },
   get tok() { return JSON.parse(localStorage.getItem('sulco.sp') || 'null'); },
@@ -136,13 +138,13 @@ const SP = {
   connected() { return !!(this.tok && this.tok.refresh_token); },
 
   async login() {
-    if (!prefs.clientId) { toast(t('paste_id')); return; }
+    if (!this.clientId()) { toast(t('paste_id')); return; }
     const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
     const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
     const state = b64url(crypto.getRandomValues(new Uint8Array(12)));
     localStorage.setItem('sulco.pkce', JSON.stringify({ verifier, state }));
     const p = new URLSearchParams({
-      response_type: 'code', client_id: prefs.clientId, scope: this.scopes,
+      response_type: 'code', client_id: this.clientId(), scope: this.scopes,
       redirect_uri: this.redirectUri(), code_challenge_method: 'S256', code_challenge: challenge, state,
     });
     location.href = 'https://accounts.spotify.com/authorize?' + p;
@@ -157,7 +159,7 @@ const SP = {
     if (!saved || saved.state !== q.get('state')) { toast(t('login_bad')); return true; }
     const body = new URLSearchParams({
       grant_type: 'authorization_code', code: q.get('code'), redirect_uri: this.redirectUri(),
-      client_id: prefs.clientId, code_verifier: saved.verifier,
+      client_id: this.clientId(), code_verifier: saved.verifier,
     });
     const r = await fetch('https://accounts.spotify.com/api/token', { method: 'POST', body,
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
@@ -174,7 +176,7 @@ const SP = {
     const tk = this.tok;
     if (!tk) throw new Error('not_connected');
     if (Date.now() < tk.expires_at) return tk.access_token;
-    const body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tk.refresh_token, client_id: prefs.clientId });
+    const body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tk.refresh_token, client_id: this.clientId() });
     const r = await fetch('https://accounts.spotify.com/api/token', { method: 'POST', body,
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
     if (!r.ok) { this.tok = null; throw new Error('not_connected'); }
@@ -293,7 +295,7 @@ async function mbSearch(text) {
     .map((g) => ({
       source: 'mb', title: g.title, artist: credit(g['artist-credit']),
       year: (g['first-release-date'] || '').slice(0, 4),
-      genre: titleCase((g.tags || []).sort((a, b) => b.count - a.count)[0]?.name || ''),
+      genre: styleFromTags((g.tags || []).sort((a, b) => b.count - a.count).map((x) => x.name)),
       cover: `https://coverartarchive.org/release-group/${g.id}/front-250`, mbid: g.id,
     }));
 }
@@ -342,6 +344,132 @@ async function findScans(rec) {
     }));
   }
   return [];
+}
+
+// ---------- Styles: map MusicBrainz genres/tags to a few broad shelves ----------
+const STYLE_RULES = [
+  ['Bossa Nova', /bossa/],
+  ['MPB', /\bmpb\b|musica popular brasileira|tropicalia|clube da esquina/],
+  ['Samba', /samba|pagode|choro/],
+  ['Jazz', /jazz|bebop|swing|big band/],
+  ['Classical', /classical|baroque|orchestral|symphon|opera|chamber|romantic era|concerto/],
+  ['Soul & Funk', /soul|funk|\br and b\b|rhythm and blues|motown|gospel|disco/],
+  ['Hip-Hop', /hip.?hop|\brap\b|trap/],
+  ['Electronic', /electronic|house|techno|ambient|synth|trip.?hop|idm|downtempo|drum and bass/],
+  ['Reggae', /reggae|\bdub\b|\bska\b|dancehall/],
+  ['Blues', /blues/],
+  ['Latin', /latin|salsa|bolero|tango|cumbia|bossa|son cubano|mambo/],
+  ['Soundtrack', /soundtrack|score|musical/],
+  ['Metal', /metal/],
+  ['Punk', /punk|hardcore/],
+  ['Folk', /folk|singer.?songwriter|acoustic/],
+  ['Country', /country|bluegrass|americana/],
+  ['Rock', /rock|psychedelic|progressive|grunge|shoegaze|new wave|post.punk/],
+  ['Pop', /\bpop\b|yacht|soft rock|easy listening/],
+  ['World', /world|afro|african|highlife|fado|flamenco/],
+];
+function styleFromTags(names) {
+  const list = (names || []).map((n) => norm(n) || String(n).toLowerCase());
+  for (const n of list) for (const [style, re] of STYLE_RULES) if (re.test(n)) return style;
+  return '';
+}
+
+// ---------- Enrichment: vinyl cover, style, Discogs link (no login needed) ----------
+async function enrichRecord(rec, force = false) {
+  if (rec.enrichedAt && !force) return false;
+  let rg = rec.mbid;
+  if (!rg) {
+    const q = `releasegroup:"${rec.title.replace(/"/g, '')}" AND artist:"${rec.artist.replace(/"/g, '')}"`;
+    const j = await mb('release-group?' + new URLSearchParams({ query: q, limit: '3' }));
+    const hit = (j['release-groups'] || []).find((g) => (g.score || 0) >= 80);
+    rg = hit && hit.id;
+  }
+  rec.enrichedAt = Date.now();
+  let changedStyle = false;
+  if (rg) {
+    rec.mbid = rg;
+    const g = await mb(`release-group/${rg}?inc=genres+tags+url-rels`);
+    const names = [...(g.genres || []), ...(g.tags || [])].sort((a, b) => (b.count || 0) - (a.count || 0)).map((x) => x.name);
+    const style = styleFromTags(names);
+    if (style && !rec.genre) { rec.genre = style; changedStyle = true; }
+    const dm = (g.relations || []).map((r) => r.url?.resource || '').find((u) => /discogs\.com\/master\/\d+/.test(u));
+    if (dm) rec.discogsMaster = dm.match(/master\/(\d+)/)[1];
+    if (!rec.year && g['first-release-date']) rec.year = parseInt(g['first-release-date'], 10) || '';
+    // Vinyl pressings that have artwork, oldest first (the original LP sleeve).
+    const rel = await mb('release?' + new URLSearchParams({ 'release-group': rg, inc: 'media', limit: '100' }));
+    const vinyl = (rel.releases || [])
+      .filter((r) => r['cover-art-archive']?.front && (r.media || []).some((m) => /vinyl/i.test(m.format || '')))
+      .sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'))
+      .map((r) => ({ id: r.id, date: r.date || '', country: r.country || '' }));
+    rec.vinylCovers = vinyl.slice(0, 30);
+    if (vinyl.length && !rec.photo && !['user', 'photo'].includes(rec.coverSource)) {
+      const pick = (rec.mbRelease && vinyl.find((v) => v.id === rec.mbRelease)) || vinyl[0];
+      rec.cover = `https://coverartarchive.org/release/${pick.id}/front-500`;
+      rec.coverSource = 'vinyl';
+      if (!rec.mbRelease) rec.mbRelease = pick.id;
+    }
+  }
+  await saveRecord(rec);
+  if (changedStyle) scheduleMirror();
+  return true;
+}
+
+let enrichBusy = false;
+async function enrichPending() {
+  if (enrichBusy) return;
+  enrichBusy = true;
+  try {
+    for (const r of [...RECORDS].filter((x) => !x.enrichedAt)) {
+      try {
+        await enrichRecord(r);
+        if (location.hash === '#/lp/' + r.id) renderDetail(r.id);
+      } catch (e) { /* offline or rate limited: try again next time */ }
+    }
+  } finally { enrichBusy = false; }
+}
+
+// ---------- Money ----------
+function currency() {
+  if (prefs.currency) return prefs.currency;
+  const l = (navigator.language || 'en-US');
+  return /-BR$/i.test(l) || l === 'pt' ? 'BRL' : /^en-GB/i.test(l) ? 'GBP' : /^(de|fr|es|it|nl|pt-PT)/i.test(l) ? 'EUR' : /^ja/i.test(l) ? 'JPY' : 'USD';
+}
+const CURRENCIES = ['USD', 'EUR', 'GBP', 'BRL', 'JPY', 'CAD', 'AUD', 'MXN', 'ARS'];
+function money(n) {
+  try { return new Intl.NumberFormat(locale(), { style: 'currency', currency: currency(), maximumFractionDigits: n >= 1000 ? 0 : 2 }).format(n || 0); }
+  catch (e) { return currency() + ' ' + (n || 0); }
+}
+function discogsUrl(r) {
+  if (r.discogsMaster) return `https://www.discogs.com/sell/list?master_id=${r.discogsMaster}&format=Vinyl`;
+  return 'https://www.discogs.com/search/?' + new URLSearchParams({ q: `${r.artist} ${r.title}`, type: 'all', format_exact: 'Vinyl' });
+}
+
+// ---------- Mirror: keep Spotify playlists in step with the shelf ----------
+let mirrorTimer = 0, mirrorBusy = false;
+function scheduleMirror(delay = 4000) {
+  prefs.mirrorDirty = true; savePrefs();
+  clearTimeout(mirrorTimer);
+  mirrorTimer = setTimeout(runMirror, delay);
+}
+async function runMirror(opts = {}) {
+  if (mirrorBusy || !SP.connected() || (!prefs.autoMirror && !opts.force) || (!prefs.mirrorDirty && !opts.force)) return;
+  mirrorBusy = true;
+  const box = opts.box || null;
+  try {
+    const pending = RECORDS.filter((r) => !r.spotify);
+    for (let i = 0; i < pending.length; i++) {
+      if (box) box.innerHTML = `<div class="progress"><div style="width:${(i / pending.length) * 40}%"></div></div><small>${esc(t('pl_finding', { t: pending[i].title }))}</small>`;
+      try { await matchRecord(pending[i]); } catch (e) { if (e.message === 'not_connected') throw e; }
+    }
+    await syncPlaylists(box);
+    prefs.mirrorDirty = false; prefs.lastSync = Date.now(); savePrefs();
+    if (!box && !opts.silent) toast(t('mirror_done'));
+  } catch (e) {
+    if (box) box.innerHTML = `<small>${esc(t('err', { m: e.message }))}</small>`;
+  } finally {
+    mirrorBusy = false;
+    if (location.hash === '#/spotify' && !box) renderSpotify();
+  }
 }
 
 // ---------- router ----------
@@ -586,6 +714,7 @@ function showResults(el, items) {
       label: it.label || '', catalogNo: it.catalogNo || '', barcode: it.barcode || '', cover: it.cover || '',
       mbid: it.mbid || '', mbRelease: it.mbRelease || '',
     });
+    draft.coverSource = it.source === 'sp' ? 'spotify' : 'mb';
     if (it.spAlbum) draft.spotify = { state: 'matched', ...spAlbumSummary(it.spAlbum), matchedAt: Date.now() };
     renderForm(draft, true);
   };
@@ -628,6 +757,10 @@ function renderForm(r, isNew, container = view()) {
           <option value="wish" ${r.status === 'wish' ? 'selected' : ''}>${t('f_in_wish')}</option></select></label>
       </div>
       <label class="field"><span>${t('f_barcode')}</span><input type="text" inputmode="numeric" name="barcode" value="${esc(r.barcode)}"></label>
+      <div class="grid2">
+        <label class="field"><span>${t('f_value', { c: currency() })}</span><input type="number" inputmode="decimal" step="0.01" min="0" name="value" value="${esc(r.value || '')}"></label>
+        <label class="field"><span>${t('f_paid', { c: currency() })}</span><input type="number" inputmode="decimal" step="0.01" min="0" name="pricePaid" value="${esc(r.pricePaid || '')}"></label>
+      </div>
       <label class="field"><span>${t('f_liner')}</span><textarea name="liner">${esc(r.liner || '')}</textarea></label>
       <label class="field"><span>${t('f_notes')}</span><textarea name="notes">${esc(r.notes)}</textarea></label>
       <div class="row end">
@@ -639,7 +772,7 @@ function renderForm(r, isNew, container = view()) {
   if ($('#rmphoto')) $('#rmphoto').onclick = () => { syncForm(r); r.photo = ''; renderForm(r, isNew, container); };
   $('#photo').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
-    syncForm(r); r.photo = await downscale(f, 900, 0.85); renderForm(r, isNew, container);
+    syncForm(r); r.photo = await downscale(f, 900, 0.85); r.coverSource = 'photo'; renderForm(r, isNew, container);
   };
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
@@ -651,7 +784,11 @@ function renderForm(r, isNew, container = view()) {
     toast(isNew ? t('added') : t('saved'));
     location.hash = '#/lp/' + r.id;
     if (!r.spotify && SP.connected() && prefs.autoMatch) {
-      matchRecord(r).then((s) => { if (location.hash === '#/lp/' + r.id) renderDetail(r.id); if (s === 'matched') toast(t('found_spotify')); }).catch(() => {});
+      matchRecord(r).then((s) => { if (location.hash === '#/lp/' + r.id) renderDetail(r.id); if (s === 'matched') toast(t('found_spotify')); scheduleMirror(); }).catch(() => {});
+    } else scheduleMirror();
+    if (!r.enrichedAt || (before && (before.artist !== r.artist || before.title !== r.title))) {
+      if (before && (before.artist !== r.artist || before.title !== r.title)) { r.mbid = ''; r.mbRelease = ''; }
+      enrichRecord(r, true).then(() => { if (location.hash === '#/lp/' + r.id) renderDetail(r.id); }).catch(() => {});
     }
   };
 }
@@ -660,6 +797,8 @@ function syncForm(r) {
   const fd = new FormData($('#f'));
   for (const [k, v] of fd.entries()) r[k] = typeof v === 'string' ? v.trim() : v;
   r.year = r.year ? parseInt(r.year, 10) : '';
+  r.value = r.value ? +r.value : '';
+  r.pricePaid = r.pricePaid ? +r.pricePaid : '';
 }
 
 function downscale(file, max, q = 0.82) {
@@ -723,6 +862,13 @@ function renderDetail(id) {
     ['k_condition', r.condition], ['k_list', r.status === 'wish' ? t('f_wish') : t('f_owned')],
     r.barcode && ['k_barcode', r.barcode], ['k_added', fmtDate(r.addedAt)],
   ].filter(Boolean);
+  const valueHtml = `
+    <div class="value-card">
+      <label class="field"><span>${t('f_value', { c: currency() })}</span>
+        <input type="number" inputmode="decimal" step="0.01" min="0" id="qvalue" value="${esc(r.value || '')}" placeholder="0"></label>
+      <a class="btn ghost small" href="${esc(discogsUrl(r))}" target="_blank" rel="noopener">${t('check_discogs')} ↗</a>
+      ${r.pricePaid ? `<small>${t('paid_was', { v: money(r.pricePaid) })}</small>` : ''}
+    </div>`;
 
   view().innerHTML = `
     <a class="back" href="#/">‹ ${t('back_shelf')}</a>
@@ -733,10 +879,13 @@ function renderDetail(id) {
           ${coverHtml(r, { plain: true })}
           <span class="hint">${t('tap_disc')}</span>
         </div>
+        <div class="row" style="justify-content:center;margin-top:-10px"><button class="btn ghost small" id="pickcover">${t('change_cover')}</button></div>
+        <div id="coverpicker"></div>
       </div>
       <div>
         <div class="detail-head"><h1>${esc(r.title)}</h1><div class="artist">${esc(r.artist)}</div></div>
         <dl class="facts">${facts.map(([k, v]) => `<div><dt>${t(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+        ${valueHtml}
         ${r.notes ? `<p style="white-space:pre-wrap">${esc(r.notes)}</p>` : ''}
         <div class="row">
           ${isMatched(r) ? `<a class="btn spotify small" href="${esc(sp.url)}" target="_blank" rel="noopener">▶ ${t('sp_open')}</a>` : ''}
@@ -779,6 +928,8 @@ function renderDetail(id) {
   $('.cover', stage).onclick = () => openViewer(r, 0);
 
   drawGallery(r);
+  $('#qvalue').onchange = async (e) => { r.value = e.target.value ? +e.target.value : ''; await saveRecord(r); toast(t('saved')); };
+  $('#pickcover').onclick = () => drawCoverPicker(r);
   $('#ikind').onchange = (e) => { prefs.insertKind = e.target.value; savePrefs(); };
   $('#findscans').onclick = async (e) => {
     const b = e.target; b.disabled = true; b.textContent = t('finding');
@@ -794,6 +945,7 @@ function renderDetail(id) {
     b.disabled = false; b.textContent = t('find_online');
   };
 
+  if (!r.enrichedAt) enrichRecord(r).then((did) => { if (did && location.hash === '#/lp/' + r.id) renderDetail(r.id); }).catch(() => {});
   if (isMatched(r) && !sp.trackList && SP.connected()) {
     albumTracks(r).then((list) => { if ($('#tracks')) $('#tracks').innerHTML = tracklistHtml(list); })
       .catch(() => { if ($('#tracks')) $('#tracks').innerHTML = `<p class="muted" style="margin:0">${t('tracklist_empty')}</p>`; });
@@ -804,9 +956,9 @@ function renderDetail(id) {
   $('#del').onclick = async () => {
     if (!confirm(t('confirm_delete', { t: r.title }))) return;
     await DB.del(r.id); RECORDS = RECORDS.filter((x) => x.id !== r.id);
-    toast(t('deleted')); location.hash = '#/';
+    toast(t('deleted')); location.hash = '#/'; scheduleMirror();
   };
-  if ($('#gotit')) $('#gotit').onclick = async () => { r.status = 'owned'; await saveRecord(r); toast(t('moved')); renderDetail(id); };
+  if ($('#gotit')) $('#gotit').onclick = async () => { r.status = 'owned'; await saveRecord(r); toast(t('moved')); renderDetail(id); scheduleMirror(); };
   if ($('#rematch')) $('#rematch').onclick = async (e) => {
     if (!SP.connected()) { location.hash = '#/spotify'; return; }
     e.target.disabled = true; e.target.textContent = t('searching');
@@ -815,10 +967,11 @@ function renderDetail(id) {
       await matchRecord(r);
       if (prev && isMatched({ spotify: prev }) && r.spotify.candidates?.length) r.spotify = { state: 'review', candidates: r.spotify.candidates };
       await saveRecord(r);
+      scheduleMirror();
     } catch (err) { toast(t('sp_error', { m: err.message })); }
     renderDetail(id);
   };
-  const unlink = async () => { r.spotify = { state: 'none', candidates: [] }; await saveRecord(r); renderDetail(id); };
+  const unlink = async () => { r.spotify = { state: 'none', candidates: [] }; await saveRecord(r); renderDetail(id); scheduleMirror(); };
   if ($('#unmatch')) $('#unmatch').onclick = unlink;
   if ($('#nomatch')) $('#nomatch').onclick = unlink;
   if ($('#cands')) {
@@ -830,9 +983,30 @@ function renderDetail(id) {
       const a = c[+b.dataset.i];
       r.spotify = { state: 'manual', ...a, candidates: c, matchedAt: Date.now() };
       if (!r.cover && !r.photo) r.cover = a.image;
-      await saveRecord(r); toast(t('sp_linked')); renderDetail(id);
+      await saveRecord(r); toast(t('sp_linked')); renderDetail(id); scheduleMirror();
     };
   }
+}
+
+function drawCoverPicker(r) {
+  const box = $('#coverpicker');
+  if (box.innerHTML) { box.innerHTML = ''; return; }
+  const opts = (r.vinylCovers || []).map((v) => ({ src: `https://coverartarchive.org/release/${v.id}/front-500`, thumb: `https://coverartarchive.org/release/${v.id}/front-250`, cap: [v.country, (v.date || '').slice(0, 4)].filter(Boolean).join(' · ') || 'LP', id: v.id }));
+  if (r.spotify?.image) opts.push({ src: r.spotify.image, thumb: r.spotify.image, cap: 'Spotify (digital)' });
+  box.innerHTML = `<p class="muted" style="margin:14px 0 6px">${opts.length ? t('pick_cover') : t('no_vinyl_covers')}</p>
+    <div class="gallery">${opts.map((o, i) => `<figure data-i="${i}"><img loading="lazy" src="${esc(o.thumb)}" alt=""><figcaption>${esc(o.cap)}</figcaption></figure>`).join('')}
+    <label class="add">📷<br>${t('photo_cover')}<input type="file" accept="image/*" id="coverfile" hidden></label></div>`;
+  $('.gallery', box).onclick = async (e) => {
+    const f = e.target.closest('figure'); if (!f) return;
+    const o = opts[+f.dataset.i];
+    r.cover = o.src; r.photo = ''; r.coverSource = 'user'; if (o.id) r.mbRelease = o.id;
+    await saveRecord(r); renderDetail(r.id);
+  };
+  $('#coverfile').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    r.photo = await downscale(f, 900, 0.85); r.coverSource = 'photo';
+    await saveRecord(r); renderDetail(r.id);
+  };
 }
 
 function drawGallery(r) {
@@ -920,100 +1094,99 @@ function openViewer(r, start) {
 // ---------- Spotify screen ----------
 function renderSpotify() {
   const me = JSON.parse(localStorage.getItem('sulco.spme') || 'null');
-  const pool = RECORDS.filter((r) => prefs.includeWish || r.status !== 'wish');
-  const matched = pool.filter(isMatched);
-  const pending = RECORDS.filter((r) => !r.spotify);
   const review = RECORDS.filter((r) => r.spotify?.state === 'review');
+  const advanced = `
+    <details class="card advanced" ${SP.clientId() ? '' : 'open'}>
+      <summary>${t('adv_title')}</summary>
+      <p class="muted">${t('adv_intro')}</p>
+      <ol class="steps">
+        <li>${t('step1')}</li><li>${t('step2')}</li>
+        <li>${t('step3')}<br><code>${esc(SP.redirectUri())}</code>
+          <button class="btn ghost small" id="copy" style="margin-top:8px">${t('copy')}</button></li>
+        <li>${t('step4')}</li><li>${t('step5')}</li>
+      </ol>
+      <label class="field"><span>${t('client_id')}</span><input type="text" id="cid" value="${esc(prefs.clientId)}" placeholder="${BRAND.spotifyClientId ? esc(t('adv_default')) : ''}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <button class="btn secondary small" id="savecid" style="margin-top:10px">${t('save')}</button>
+    </details>`;
 
   if (!SP.connected()) {
+    const o = owned();
     view().innerHTML = `
-      <h1>${t('connect_title')}</h1>
-      <p>${t('connect_intro')}</p>
-      <div class="card">
-        <ol class="steps">
-          <li>${t('step1')}</li>
-          <li>${t('step2')}</li>
-          <li>${t('step3')}<br><code>${esc(SP.redirectUri())}</code>
-            <button class="btn ghost small" id="copy" style="margin-top:8px">${t('copy')}</button></li>
-          <li>${t('step4')}</li>
-          <li>${t('step5')}</li>
-        </ol>
-        <label class="field"><span>${t('client_id')}</span><input type="text" id="cid" value="${esc(prefs.clientId)}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-        <button class="btn spotify block" id="login" style="margin-top:14px">${t('login_sp')}</button>
-      </div>
-      ${location.protocol !== 'https:' && !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname) ? `<p><small>⚠️ ${t('https_warn')}</small></p>` : ''}`;
-    $('#copy').onclick = () => navigator.clipboard.writeText(SP.redirectUri()).then(() => toast(t('copied')));
-    $('#login').onclick = () => { prefs.clientId = $('#cid').value.trim(); savePrefs(); SP.login(); };
+      <section class="mirror-hero">
+        <div class="mirror-art">${o.slice(0, 3).map((r) => coverHtml(r, { plain: true })).join('') || '<div class="vinyl spinning"><div class="label"></div></div>'}</div>
+        <span class="eyebrow">Spotify</span>
+        <h1>${t('mirror_title')}</h1>
+        <p>${t('mirror_intro')}</p>
+        <ul class="ticks"><li>${t('mirror_b1')}</li><li>${t('mirror_b2')}</li><li>${t('mirror_b3')}</li></ul>
+        <button class="btn spotify block big" id="login" ${SP.clientId() ? '' : 'disabled'}>${t('connect_btn')}</button>
+        <p><small>${t('mirror_premium')}</small></p>
+      </section>
+      ${advanced}`;
+    $('#login').onclick = () => SP.login();
+    wireAdvanced();
     return;
   }
 
+  const metas = Object.entries(prefs.playlistMeta || {}).filter(([, m]) => m.count > 0)
+    .sort((a, b) => (a[0] === 'all' ? -1 : b[0] === 'all' ? 1 : b[1].count - a[1].count));
+  const pool = RECORDS.filter((r) => prefs.includeWish || r.status !== 'wish');
+  const found = pool.filter(isMatched).length;
   view().innerHTML = `
-    <h1>${t('sp_title')}</h1>
-    <div class="card row" style="justify-content:space-between">
-      <div>${me ? t('connected_as', { n: esc(me.name) }) : t('connected_plain')}</div>
-      <button class="btn ghost small" id="logout">${t('disconnect')}</button>
+    <span class="eyebrow">Spotify</span>
+    <h1>${t('mirror_on_title')}</h1>
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div><b>${t('mirror_status', { a: found, b: pool.length })}</b><br>
+          <small>${me ? t('connected_as', { n: esc(me.name) }) + ' · ' : ''}${prefs.lastSync ? t('last_sync', { d: new Date(prefs.lastSync).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' }) }) : t('never_synced')}</small></div>
+        <button class="btn spotify small" id="syncnow">${t('sync_now')}</button>
+      </div>
+      <div id="pprog"></div>
     </div>
 
-    <h2>${t('match_title')}</h2>
-    <p class="muted">${t('match_stats', { a: RECORDS.filter(isMatched).length, b: pending.length, c: review.length })}</p>
-    <label class="switch"><span>${t('auto_match')}</span><input type="checkbox" id="auto" ${prefs.autoMatch ? 'checked' : ''}></label>
-    ${pending.length ? `<div class="row" style="margin-top:12px"><button class="btn spotify" id="matchall">${t('match_btn', { n: pending.length })}</button></div>` : ''}
-    <div id="mprog"></div>
-    ${review.length ? `<div class="results">${review.map((r) => `<a class="result" href="#/lp/${r.id}">${coverHtml(r, { plain: true })}
+    ${metas.length ? `<h2>${t('your_playlists')}</h2><div class="results">${metas.map(([k, m]) => `
+      <a class="result" href="https://open.spotify.com/playlist/${esc(m.id)}" target="_blank" rel="noopener">
+        <div class="mosaic">${(m.covers || []).slice(0, 4).map((c) => `<img src="${esc(c)}" alt="">`).join('')}</div>
+        <div><b>${esc(m.name)}</b><br><span class="muted">${t('pl_count', { n: m.count })}</span></div><span class="src sp">↗</span></a>`).join('')}</div>` : ''}
+
+    ${review.length ? `<h2>${t('needs_you')}</h2><p class="muted">${t('needs_you_text')}</p><div class="results">${review.map((r) => `<a class="result" href="#/lp/${r.id}">${coverHtml(r, { plain: true })}
       <div><b>${esc(r.title)}</b><br><span class="muted">${esc(r.artist)}</span></div><span class="src">${t('review')}</span></a>`).join('')}</div>` : ''}
 
-    <h2>${t('pl_title')}</h2>
-    <p class="muted">${t('pl_intro', { n: matched.length })}</p>
-    <div class="card">
-      <label class="field"><span>${t('pl_what')}</span>
+    <details class="card advanced" style="margin-top:26px">
+      <summary>${t('pl_options')}</summary>
+      <label class="switch"><span>${t('auto_mirror')}</span><input type="checkbox" id="automirror" ${prefs.autoMirror ? 'checked' : ''}></label>
+      <label class="field" style="margin-top:12px"><span>${t('pl_what')}</span>
         <select id="pmode"><option value="full">${t('pl_full')}</option><option value="n">${t('pl_some')}</option></select></label>
       <label class="field" id="nwrap" style="margin-top:12px;${prefs.playlistMode === 'n' ? '' : 'display:none'}"><span>${t('pl_n')}</span>
         <input type="number" id="pn" min="1" max="10" value="${prefs.tracksPerAlbum}"></label>
       <label class="switch"><span>${t('pl_genre')}</span><input type="checkbox" id="bygenre" ${prefs.byGenre ? 'checked' : ''}></label>
       <label class="switch"><span>${t('pl_decade')}</span><input type="checkbox" id="bydecade" ${prefs.byDecade ? 'checked' : ''}></label>
       <label class="switch"><span>${t('pl_wish')}</span><input type="checkbox" id="incwish" ${prefs.includeWish ? 'checked' : ''}></label>
-      <button class="btn spotify block" id="sync" style="margin-top:14px" ${matched.length ? '' : 'disabled'}>${t('pl_btn')}</button>
-      <div id="pprog"></div>
-    </div>
+      <div class="row" style="margin-top:14px">
+        <button class="btn ghost small" id="savelib">${t('lib_btn', { n: found })}</button>
+        <button class="btn ghost small" id="logout">${t('disconnect')}</button>
+      </div>
+    </details>
+    ${advanced}`;
 
-    <h2>${t('lib_title')}</h2>
-    <p class="muted">${t('lib_intro')}</p>
-    <button class="btn secondary" id="savelib" ${matched.length ? '' : 'disabled'}>${t('lib_btn', { n: matched.length })}</button>`;
-
+  wireAdvanced();
   $('#pmode').value = prefs.playlistMode;
+  const changed = () => { savePrefs(); scheduleMirror(1500); };
+  $('#automirror').onchange = (e) => { prefs.autoMirror = e.target.checked; changed(); };
+  $('#pmode').onchange = (e) => { prefs.playlistMode = e.target.value; $('#nwrap').style.display = e.target.value === 'n' ? '' : 'none'; changed(); };
+  $('#pn').onchange = (e) => { prefs.tracksPerAlbum = Math.max(1, Math.min(10, +e.target.value || 3)); changed(); };
+  $('#bygenre').onchange = (e) => { prefs.byGenre = e.target.checked; changed(); };
+  $('#bydecade').onchange = (e) => { prefs.byDecade = e.target.checked; changed(); };
+  $('#incwish').onchange = (e) => { prefs.includeWish = e.target.checked; changed(); };
   $('#logout').onclick = () => { SP.logout(); renderSpotify(); };
-  $('#auto').onchange = (e) => { prefs.autoMatch = e.target.checked; savePrefs(); };
-  $('#pmode').onchange = (e) => { prefs.playlistMode = e.target.value; savePrefs(); $('#nwrap').style.display = e.target.value === 'n' ? '' : 'none'; };
-  $('#pn').onchange = (e) => { prefs.tracksPerAlbum = Math.max(1, Math.min(10, +e.target.value || 3)); savePrefs(); };
-  $('#bygenre').onchange = (e) => { prefs.byGenre = e.target.checked; savePrefs(); };
-  $('#bydecade').onchange = (e) => { prefs.byDecade = e.target.checked; savePrefs(); };
-  $('#incwish').onchange = (e) => { prefs.includeWish = e.target.checked; savePrefs(); renderSpotify(); };
-
-  if ($('#matchall')) $('#matchall').onclick = async (e) => {
+  $('#syncnow').onclick = async (e) => {
     e.target.disabled = true;
-    const box = $('#mprog');
-    let done = 0; const counts = { matched: 0, review: 0, none: 0 };
-    for (const r of pending) {
-      box.innerHTML = `<div class="progress"><div style="width:${(done / pending.length) * 100}%"></div></div><small>${esc(r.artist)} — ${esc(r.title)}</small>`;
-      try { counts[await matchRecord(r)]++; } catch (err) {
-        if (err.message === 'not_connected') { toast(t('session_expired')); return renderSpotify(); }
-      }
-      done++;
-    }
-    toast(t('match_done', { a: counts.matched, b: counts.review, c: counts.none }), 4000);
+    await runMirror({ force: true, box: $('#pprog') });
     renderSpotify();
   };
-
-  $('#sync').onclick = async (e) => {
-    e.target.disabled = true;
-    try { await syncPlaylists($('#pprog')); } catch (err) { toast(t('err', { m: err.message }), 5000); }
-    e.target.disabled = false;
-  };
-
   $('#savelib').onclick = async (e) => {
     e.target.disabled = true;
     try {
-      const uris = matched.map((r) => r.spotify.uri || 'spotify:album:' + r.spotify.id);
+      const uris = RECORDS.filter((r) => isMatched(r) && r.status !== 'wish').map((r) => r.spotify.uri || 'spotify:album:' + r.spotify.id);
       for (let i = 0; i < uris.length; i += 40) {
         await SP.api('/me/library?' + new URLSearchParams({ uris: uris.slice(i, i + 40).join(',') }), { method: 'PUT' });
       }
@@ -1023,6 +1196,12 @@ function renderSpotify() {
   };
 }
 
+function wireAdvanced() {
+  $('#copy').onclick = () => navigator.clipboard.writeText(SP.redirectUri()).then(() => toast(t('copied')));
+  $('#savecid').onclick = () => { prefs.clientId = $('#cid').value.trim(); savePrefs(); toast(t('saved')); renderSpotify(); };
+}
+
+// Builds the playlists that mirror the shelf: everything, plus one per style (and per decade).
 async function syncPlaylists(box) {
   const pool = RECORDS.filter((r) => isMatched(r) && (prefs.includeWish || r.status !== 'wish'))
     .sort((a, b) => norm(a.artist).localeCompare(norm(b.artist)) || (a.year || 0) - (b.year || 0));
@@ -1036,53 +1215,125 @@ async function syncPlaylists(box) {
     const m = new Map(); pool.forEach((r) => { const d = decadeOf(r.year); if (d) { if (!m.has(d)) m.set(d, []); m.get(d).push(r); } });
     for (const [d, recs] of [...m].sort((a, b) => a[0] - b[0])) groups.push({ key: 'd:' + d, name: pre + decadeLabel(d), recs });
   }
+  // playlists we made before whose shelf is now empty get emptied, not deleted
+  for (const key of Object.keys(prefs.playlists)) {
+    if (!groups.some((g) => g.key === key)) groups.push({ key, name: prefs.playlistMeta?.[key]?.name || key, recs: [] });
+  }
 
-  const set = (pct, msg) => { box.innerHTML = `<div class="progress"><div style="width:${pct}%"></div></div><small>${esc(msg)}</small>`; };
+  const set = (pct, msg) => { if (box) box.innerHTML = `<div class="progress"><div style="width:${pct}%"></div></div><small>${esc(msg)}</small>`; };
   for (let i = 0; i < pool.length; i++) {
-    set((i / pool.length) * 60, t('pl_reading', { t: pool[i].title }));
+    set(40 + (i / pool.length) * 30, t('pl_reading', { t: pool[i].title }));
     await albumTracks(pool[i]);
   }
   const tracksFor = (r) => (prefs.playlistMode === 'full' ? r.spotify.tracks : r.spotify.tracks.slice(0, prefs.tracksPerAlbum));
+  prefs.playlistMeta = prefs.playlistMeta || {};
 
   for (let gi = 0; gi < groups.length; gi++) {
     const g = groups[gi];
-    set(60 + (gi / groups.length) * 40, t('pl_updating', { t: g.name }));
+    set(70 + (gi / groups.length) * 30, t('pl_updating', { t: g.name }));
     const uris = [...new Set(g.recs.flatMap(tracksFor))].slice(0, 10000);
     const desc = t('pl_desc', { n: g.recs.length, d: fmtDate(Date.now()) });
     let pid = prefs.playlists[g.key];
+    if (!pid && !g.recs.length) continue;
     if (pid) {
       try { await SP.api(`/playlists/${pid}/items`, { method: 'PUT', body: JSON.stringify({ uris: uris.slice(0, 100) }) }); }
       catch (err) { if (err.status === 404 || err.status === 403) pid = null; else throw err; }
       if (pid) await SP.api(`/playlists/${pid}`, { method: 'PUT', body: JSON.stringify({ description: desc }) }).catch(() => {});
     }
     if (!pid) {
+      if (!g.recs.length) { delete prefs.playlists[g.key]; delete prefs.playlistMeta[g.key]; continue; }
       const pl = await SP.api('/me/playlists', { method: 'POST', body: JSON.stringify({ name: g.name, description: desc, public: false }) });
-      pid = pl.id; prefs.playlists[g.key] = pid; savePrefs();
+      pid = pl.id; prefs.playlists[g.key] = pid;
       if (uris.length) await SP.api(`/playlists/${pid}/items`, { method: 'POST', body: JSON.stringify({ uris: uris.slice(0, 100) }) });
     }
     for (let i = 100; i < uris.length; i += 100) {
       await SP.api(`/playlists/${pid}/items`, { method: 'POST', body: JSON.stringify({ uris: uris.slice(i, i + 100) }) });
     }
+    prefs.playlistMeta[g.key] = { id: pid, name: g.name, count: g.recs.length, tracks: uris.length,
+      covers: g.recs.slice(0, 4).map((r) => r.photo ? r.spotify.image : (r.cover || r.spotify.image)).filter(Boolean) };
+    savePrefs();
   }
-  set(100, t('pl_ready', { n: groups.length }));
-  toast(t('pl_toast'), 3500);
+  set(100, t('pl_ready', { n: Object.values(prefs.playlistMeta).filter((m) => m.count).length }));
 }
 
-// ---------- Collection: stats, settings, install, backup ----------
+// ---------- Library: the shelf as an online library ----------
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
+function growthChart(recs) {
+  if (new Set(recs.map((r) => new Date(r.addedAt || 0).toISOString().slice(0, 7))).size < 2) return '';
+  const months = new Map();
+  recs.forEach((r) => { const d = new Date(r.addedAt || Date.now()); const k = d.getFullYear() * 12 + d.getMonth(); months.set(k, (months.get(k) || 0) + 1); });
+  const keys = [...months.keys()].sort((a, b) => a - b);
+  const first = keys[0], last = Math.max(keys[keys.length - 1], first + 1);
+  const pts = []; let total = 0;
+  for (let k = first; k <= last; k++) { total += months.get(k) || 0; pts.push({ k, total }); }
+  const W = 600, H = 150, P = 6, max = Math.max(...pts.map((p) => p.total));
+  const x = (i) => P + (i / Math.max(1, pts.length - 1)) * (W - P * 2);
+  const y = (v) => H - P - (v / max) * (H - P * 2 - 14);
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.total).toFixed(1)}`).join('');
+  const area = `${line}L${x(pts.length - 1).toFixed(1)},${H - P}L${x(0).toFixed(1)},${H - P}Z`;
+  const label = (k) => new Date(Math.floor(k / 12), k % 12, 1).toLocaleDateString(locale(), { month: 'short', year: 'numeric' });
+  const data = JSON.stringify(pts.map((p, i) => [x(i), y(p.total), label(p.k), p.total]));
+  return `<figure class="growth" data-pts='${esc(data)}'>
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(t('growth_aria', { n: max }))}">
+      <line x1="${P}" x2="${W - P}" y1="${H - P}" y2="${H - P}" class="axis"/>
+      <path d="${area}" class="area"/><path d="${line}" class="line"/>
+      <line class="cross" x1="0" x2="0" y1="${P}" y2="${H - P}" visibility="hidden"/>
+      <circle class="dotm" r="5" visibility="hidden"/>
+    </svg>
+    <figcaption><span>${esc(label(first))}</span><b class="tip">${t('growth_now', { n: max })}</b><span>${esc(label(last))}</span></figcaption>
+  </figure>`;
+}
+function wireGrowth() {
+  const fig = $('.growth'); if (!fig) return;
+  const pts = JSON.parse(fig.dataset.pts), svg = $('svg', fig), tip = $('.tip', fig), cross = $('.cross', fig), dot = $('.dotm', fig);
+  const def = tip.textContent;
+  const move = (e) => {
+    const r = svg.getBoundingClientRect(); const vx = ((e.clientX - r.left) / r.width) * 600;
+    let best = pts[0]; pts.forEach((p) => { if (Math.abs(p[0] - vx) < Math.abs(best[0] - vx)) best = p; });
+    cross.setAttribute('x1', best[0]); cross.setAttribute('x2', best[0]); cross.setAttribute('visibility', 'visible');
+    dot.setAttribute('cx', best[0]); dot.setAttribute('cy', best[1]); dot.setAttribute('visibility', 'visible');
+    tip.textContent = `${best[2]}: ${t('growth_now', { n: best[3] })}`;
+  };
+  const leave = () => { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); tip.textContent = def; };
+  svg.addEventListener('pointermove', move); svg.addEventListener('pointerdown', move); svg.addEventListener('pointerleave', leave);
+}
+
 function renderMore() {
   const o = owned();
+  const ms = o.reduce((a, r) => a + (r.spotify?.trackList || []).reduce((b, tr) => b + (tr.ms || 0), 0), 0);
+  const valued = o.filter((r) => +r.value > 0);
+  const value = valued.reduce((a, r) => a + +r.value, 0);
+  const paid = o.reduce((a, r) => a + (+r.pricePaid || 0), 0);
+  const styles = new Map(); o.forEach((r) => { const k = r.genre || t('no_genre'); if (!styles.has(k)) styles.set(k, []); styles.get(k).push(r); });
+  const styleRows = [...styles].sort((a, b) => b[1].length - a[1].length);
   const count = (fn) => { const m = new Map(); o.forEach((r) => { const k = fn(r); if (k) m.set(k, (m.get(k) || 0) + 1); }); return [...m].sort((a, b) => b[1] - a[1]); };
   const bars = (rows) => { const max = Math.max(1, ...rows.map((x) => x[1])); return rows.slice(0, 8).map(([k, v]) => `<div class="bar"><span>${esc(k)}</span><div class="b" style="width:${(v / max) * 100}%"></div><span class="mono">${v}</span></div>`).join('') || `<p class="muted">${t('no_data')}</p>`; };
   const decades = count((r) => decadeOf(r.year)).sort((a, b) => a[0] - b[0]).map(([d, v]) => [decadeLabel(d), v]);
+  const plFor = (style) => prefs.playlistMeta?.['g:' + norm(style)];
+
   view().innerHTML = `
-    <h1>${t('more_title')}</h1>
-    <div class="stats"><span><b>${o.length}</b> ${t('st_records')}</span><span><b>${new Set(o.map((r) => norm(r.artist))).size}</b> ${t('artists')}</span></div>
-    <h2>${t('genres')}</h2><div class="bars">${bars(count((r) => r.genre))}</div>
+    <span class="eyebrow">${t('lib_eyebrow')}</span>
+    <h1>${t('lib_h1')}</h1>
+    <div class="tiles">
+      <div class="tile"><b>${o.length}</b><span>${t('st_records')}</span></div>
+      <div class="tile"><b>${new Set(o.map((r) => norm(r.artist))).size}</b><span>${t('artists')}</span></div>
+      <div class="tile"><b>${ms ? Math.round(ms / 36e5 * 10) / 10 : '—'}</b><span>${t('hours')}</span></div>
+      <div class="tile value"><b>${valued.length ? money(value) : '—'}</b><span>${t('est_value')}</span>
+        <small>${valued.length ? t('valued_of', { a: valued.length, b: o.length }) : t('value_hint')}</small></div>
+    </div>
+    ${paid ? `<p class="muted"><small>${t('paid_total', { v: money(paid) })}</small></p>` : ''}
+    ${growthChart(o) ? `<h2>${t('growth')}</h2>${growthChart(o)}` : ''}
+
+    <h2>${t('shelves')}</h2>
+    ${styleRows.map(([style, recs]) => `<div class="style-row">
+      <div class="section-head" style="margin:18px 0 8px"><h3>${esc(style)} <span class="eyebrow">· ${recs.length}</span></h3>
+        ${plFor(style) ? `<a class="eyebrow sp-link" href="https://open.spotify.com/playlist/${esc(plFor(style).id)}" target="_blank" rel="noopener">♫ ${t('on_spotify')}</a>` : ''}</div>
+      <div class="gallery mini">${recs.map((r) => `<a href="#/lp/${r.id}">${coverHtml(r, { plain: true })}</a>`).join('')}</div></div>`).join('') || `<p class="muted">${t('no_data')}</p>`}
+
     <h2>${t('decades')}</h2><div class="bars">${bars(decades)}</div>
     <h2>${t('top_artists')}</h2><div class="bars">${bars(count((r) => r.artist))}</div>
 
@@ -1093,9 +1344,12 @@ function renderMore() {
     </div>
 
     <h2>${t('settings')}</h2>
-    <label class="field"><span>${t('language')}</span><select id="lang">
-      <option value="auto">${t('lang_auto')}</option>
-      ${Object.entries(window.LANGS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+    <div class="grid2">
+      <label class="field"><span>${t('language')}</span><select id="lang">
+        ${Object.entries(window.LANGS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}
+        <option value="auto">${t('lang_auto')}</option></select></label>
+      <label class="field"><span>${t('currency')}</span><select id="cur">${CURRENCIES.map((c) => `<option>${c}</option>`).join('')}</select></label>
+    </div>
     <label class="switch"><span>${t('sound')}</span><input type="checkbox" id="sound" ${prefs.sound ? 'checked' : ''}></label>
 
     <h2>${t('backup')}</h2>
@@ -1106,16 +1360,19 @@ function renderMore() {
       <button class="btn ghost" id="csv">${t('export_csv')}</button>
     </div>
     <p style="margin-top:28px"><small>${esc(BRAND.name)} · ${t('about')}</small></p>`;
+  wireGrowth();
   $('#lang').value = prefs.lang;
+  $('#cur').value = currency();
   $('#lang').onchange = (e) => { prefs.lang = e.target.value; savePrefs(); applyChrome(); renderMore(); };
+  $('#cur').onchange = (e) => { prefs.currency = e.target.value; savePrefs(); renderMore(); };
   $('#sound').onchange = (e) => { prefs.sound = e.target.checked; savePrefs(); if (prefs.sound) crackle(); };
   if ($('#install')) $('#install').onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt = null; renderMore(); };
   $('#exp').onclick = () => download(`${BRAND.name.toLowerCase()}-backup-${new Date().toISOString().slice(0, 10)}.json`,
-    JSON.stringify({ app: 'sulco', version: 2, exportedAt: new Date().toISOString(), records: RECORDS }, null, 1), 'application/json');
+    JSON.stringify({ app: 'longplayers', version: 3, exportedAt: new Date().toISOString(), records: RECORDS }, null, 1), 'application/json');
   $('#csv').onclick = () => {
-    const cols = ['artist', 'title', 'year', 'genre', 'label', 'catalogNo', 'barcode', 'condition', 'status', 'notes'];
+    const cols = ['artist', 'title', 'year', 'genre', 'label', 'catalogNo', 'barcode', 'condition', 'status', 'pricePaid', 'value', 'notes'];
     const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-    const lines = [cols.concat('spotify').join(','), ...RECORDS.map((r) => cols.map((c) => q(r[c])).concat(q(isMatched(r) ? r.spotify.url : '')).join(','))];
+    const lines = [cols.concat('currency', 'spotify').join(','), ...RECORDS.map((r) => cols.map((c) => q(r[c])).concat(q(currency()), q(isMatched(r) ? r.spotify.url : '')).join(','))];
     download(`${BRAND.name.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.csv`, '\ufeff' + lines.join('\n'), 'text/csv');
   };
   $('#imp').onchange = async (e) => {
@@ -1127,6 +1384,7 @@ function renderMore() {
       let n = 0;
       for (const r of recs) { if (r && r.id && r.title) { await saveRecord(r); n++; } }
       toast(t('imported', { n }));
+      scheduleMirror(); enrichPending();
       renderMore();
     } catch (err) { toast(t('bad_backup')); }
   };
@@ -1144,8 +1402,12 @@ function download(name, text, type) {
   applyChrome();
   await DB.open();
   RECORDS = await DB.all();
-  try { await SP.handleRedirect(); } catch (e) { toast(t('login_bad')); }
+  let justLoggedIn = false;
+  try { justLoggedIn = await SP.handleRedirect(); } catch (e) { toast(t('login_bad')); }
   window.addEventListener('hashchange', () => { draft = null; route(); });
   route();
+  if (justLoggedIn && SP.connected()) { prefs.mirrorDirty = true; runMirror({ force: true, box: $('#pprog') }).then(() => { if (location.hash === '#/spotify') renderSpotify(); }); }
+  else if (prefs.mirrorDirty) scheduleMirror(2000);
+  setTimeout(enrichPending, 1500);
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
