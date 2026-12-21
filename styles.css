@@ -306,9 +306,6 @@ details.advanced[open] summary { margin-bottom: 10px; }
 .style-row h3 { font: 600 19px/1.2 var(--serif); margin: 0; }
 .sp-link { color: #0f7a37; text-decoration: none; }
 .gallery.mini a { flex: none; width: 104px; scroll-snap-align: start; }
-.value-card { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin: 0 0 16px; }
-.value-card .field { flex: 1; min-width: 160px; }
-.value-card small { width: 100%; }
 
 /* ---------- round 3: anniversaries, dives, value, people, player, inventory ---------- */
 .annis { display: flex; flex-direction: column; gap: 8px; margin: 22px 0 4px; }
@@ -422,3 +419,6 @@ body.room .topbar { border-color: rgba(255,255,255,.08); backdrop-filter: none; 
 select { -webkit-appearance: none; appearance: none; padding-right: 44px !important; cursor: pointer;
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1.5l5 5 5-5' fill='none' stroke='%234a3b2f' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/></svg>");
   background-repeat: no-repeat; background-position: right 18px center; background-size: 12px 8px; }
+.value-card .field > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.value-card .field > span { letter-spacing: .6px; }
+.value-card > small { display: block; margin-top: 8px; }
