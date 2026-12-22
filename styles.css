@@ -437,3 +437,8 @@ select { -webkit-appearance: none; appearance: none; padding-right: 44px !import
 .tabbar a.active svg { stroke: var(--mustard); }
 main { padding-bottom: calc(118px + var(--safe-b)); }
 #toast { bottom: calc(96px + var(--safe-b)); }
+/* logo (approved 2026-12-22): small solid-stroke version under ~40px tall */
+.brand .logo { height: 27px; width: auto; display: block; }
+.brand .logo.dark, body.room .brand .logo.light { display: none; }
+body.room .brand .logo.dark { display: block; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
