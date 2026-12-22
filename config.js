@@ -5,5 +5,5 @@ window.BRAND = {
   playlistPrefix: 'Longplayers', // prefix for playlists created on Spotify
   // Client ID of the app's own Spotify developer app (PKCE, no secret needed).
   // Leave empty to make each user paste their own key under Advanced.
-  spotifyClientId: '',
+  spotifyClientId: '36d0819b08314ffe82e8cd88ad298a22',
 };
