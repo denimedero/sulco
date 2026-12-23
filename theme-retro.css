@@ -84,3 +84,21 @@ body.room { background: #161513; }
 .deck { display: flex; flex-direction: column; }
 .deck-controls { position: static; flex-direction: row; align-items: center; justify-content: space-between; margin-top: 16px; }
 .tonearm.down { transform: rotate(13deg); }
+
+/* metal levers: a slot in the plinth and a brushed-aluminium knob that throws up or down */
+.levers { display: flex; gap: 18px; }
+.lever { background: none; border: 0; padding: 0; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 7px; color: #8f887d; }
+.lever .slot { position: relative; width: 14px; height: 46px; border-radius: 7px; background: #0c0b0a;
+  box-shadow: inset 0 2px 4px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.06); }
+.lever .knob { position: absolute; left: 50%; top: 26px; width: 30px; height: 17px; margin-left: -15px; border-radius: 5px;
+  background: linear-gradient(180deg, #f3f0ea 0%, #c7c1b6 45%, #9a958c 55%, #d9d4cb 100%);
+  box-shadow: 0 3px 6px rgba(0,0,0,.6), inset 0 1px 0 #fff, inset 0 -1px 0 rgba(0,0,0,.25);
+  transition: top .18s cubic-bezier(.3,1.6,.5,1); }
+.lever .knob::after { content: ""; position: absolute; left: 4px; right: 4px; top: 50%; height: 1px; background: rgba(0,0,0,.18);
+  box-shadow: 0 -3px 0 rgba(0,0,0,.1), 0 3px 0 rgba(0,0,0,.1); }
+.lever.up .knob { top: 3px; }
+.lever .cap { font: 500 9.5px/1 var(--mono); letter-spacing: 1.4px; text-transform: uppercase; }
+.lever.up .cap { color: #e9e4da; }
+.lever:active .knob { filter: brightness(1.08); }
+.tonearm { transform: rotate(-11deg); }
+.tonearm.down { transform: rotate(13deg); }

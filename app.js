@@ -1359,13 +1359,18 @@ async function renderPlayer(id) {
       <div class="deck">
         <div class="platter" id="platter"><div class="mat"></div>${vinylHtml(r)}<div class="spindle"></div></div>
         <svg class="tonearm" id="arm" viewBox="0 0 100 240" aria-hidden="true">
+          <defs><linearGradient id="alu" x1="0" x2="1"><stop offset="0" stop-color="#8d887f"/><stop offset=".45" stop-color="#f1ede6"/><stop offset=".6" stop-color="#cfc9bf"/><stop offset="1" stop-color="#7d786f"/></linearGradient></defs>
           <circle cx="72" cy="26" r="20" fill="#2e2b28" stroke="#4a4640" stroke-width="2"/><circle cx="72" cy="26" r="7" fill="#9c978f"/>
           <rect x="66" y="-4" width="12" height="14" rx="3" fill="#3a3733"/>
-          <path d="M72 26 L72 150 Q72 186 46 206" fill="none" stroke="#c9c4bb" stroke-width="5" stroke-linecap="round"/>
+          <path d="M72 26 L72 150 Q72 186 46 206" fill="none" stroke="url(#alu)" stroke-width="5.5" stroke-linecap="round"/>
           <rect x="30" y="198" width="26" height="30" rx="3" transform="rotate(32 43 213)" fill="#2e2b28" stroke="#6b665e" stroke-width="1.5"/>
-          <rect x="38" y="222" width="4" height="8" transform="rotate(32 43 213)" fill="#e0a63a"/></svg>
+          <rect x="38" y="222" width="4" height="8" transform="rotate(32 43 213)" fill="#e0a63a"/>
+          <path d="M40 229 L39 236" transform="rotate(32 43 213)" stroke="#e9e4da" stroke-width="1.2" stroke-linecap="round"/></svg>
         <div class="deck-controls"><div class="readout" id="readout">33⅓ RPM</div>
-          <div class="speed" id="speed"><button data-rpm="33" class="on">33</button><button data-rpm="45">45</button></div></div>
+          <div class="levers">
+            <button class="lever" id="cue" aria-label="${t('cue_lever')}"><span class="slot"><span class="knob"></span></span><span class="cap">${t('cue_lever')}</span></button>
+            <button class="lever" id="speed" aria-label="33 / 45"><span class="slot"><span class="knob"></span></span><span class="cap">33 · 45</span></button>
+          </div></div>
       </div>
       <div class="now">
         <span class="eyebrow" id="pside">${t('pl_ready_to_play')}</span>
@@ -1387,11 +1392,19 @@ async function renderPlayer(id) {
   };
   // The arm follows the record: down while it turns, back on its rest when it stops.
   new MutationObserver(() => $('#arm')?.classList.toggle('down', vinyl.classList.contains('spinning'))).observe(vinyl, { attributes: true, attributeFilter: ['class'] });
-  $('#speed').onclick = (e) => {
-    const b = e.target.closest('button'); if (!b) return;
-    $$('#speed button').forEach((x) => x.classList.toggle('on', x === b));
-    vinyl.classList.toggle('rpm45', b.dataset.rpm === '45');
-    if (!vinyl.classList.contains('spinning')) $('#readout').textContent = (b.dataset.rpm === '45' ? '45' : '33⅓') + ' RPM';
+  // Metal levers: speed 33/45, and the cue lever that lifts or lowers the arm (pause / play).
+  $('#speed').onclick = () => {
+    const on45 = $('#speed').classList.toggle('up');
+    vinyl.classList.toggle('rpm45', on45);
+    crackle();
+    if (!playerTimer) $('#readout').textContent = (on45 ? '45' : '33⅓') + ' RPM';
+  };
+  $('#cue').onclick = () => {
+    const lift = $('#cue').classList.toggle('up');
+    const pause = $('#ppause');
+    if (pause && !pause.disabled) { pause.click(); return; } // playing through Spotify: pause or resume
+    vinyl.classList.toggle('spinning', !lift);
+    if (!lift) crackle();
   };
 
   let list = r.spotify?.trackList || [];
