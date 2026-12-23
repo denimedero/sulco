@@ -38,7 +38,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   box-shadow: inset 0 0 0 4px var(--vinyl); animation: spin 1.8s linear infinite; animation-play-state: paused; }
 .brand:hover .disc { animation-play-state: running; }
 
-main { padding: 16px 18px calc(100px + var(--safe-b)); max-width: 980px; margin: 0 auto; outline: none; overflow-x: clip; }
+main { padding: 16px 18px calc(100px + var(--safe-b)); max-width: 980px; margin: 0 auto; outline: none; }
 html, body { overflow-x: clip; }
 .tabbar { position: fixed; bottom: 0; left: 0; right: 0; z-index: 20; display: flex; justify-content: space-around;
   padding: 7px 6px calc(7px + var(--safe-b)); background: color-mix(in srgb, var(--paper) 90%, transparent);
@@ -477,3 +477,7 @@ body.room .brand .logo.dark { display: block; }
 .vinyl .label.drawn .l-artist { top: 75%; font: 300 7.5cqw/1.1 var(--serif); font-style: italic; }
 .vinyl .label.drawn .l-side { left: 12%; right: auto; top: 44%; font: 600 9cqw/1 var(--serif); }
 .vinyl .label.drawn .l-rpm { left: auto; right: 12%; top: 45%; font: 500 6.5cqw/1 var(--mono); opacity: .8; }
+.vinyl .label.drawn { background: none; }
+.vinyl .label.drawn::before { content: none; }
+.vinyl .label .lsvg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.vinyl .label { box-shadow: inset 0 0 0 1px rgba(0,0,0,.35), 0 0 0 1.5px rgba(0,0,0,.55); }

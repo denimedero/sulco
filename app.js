@@ -335,7 +335,7 @@ async function findScans(rec) {
   if (rec.mbRelease) releases = [{ id: rec.mbRelease, 'cover-art-archive': { count: 99 } }];
   let rg = rec.mbid;
   if (!rg) {
-    const q = `releasegroup:"${rec.title.replace(/"/g, '')}" AND artist:"${rec.artist.replace(/"/g, '')}"`;
+    const q = `releasegroup:"${cleanTitle(rec.title).replace(/"/g, '')}" AND artist:"${rec.artist.replace(/"/g, '')}"`;
     const j = await mb('release-group?' + new URLSearchParams({ query: q, limit: '1' }));
     rg = j['release-groups']?.[0]?.id;
     if (rg) { rec.mbid = rg; }
@@ -392,12 +392,20 @@ function styleFromTags(names) {
 }
 
 // ---------- Enrichment: vinyl cover, style, Discogs link (no login needed) ----------
-const ENRICH_V = 2;
+const ENRICH_V = 3;
+// "Nevermind (Remastered)", "Abbey Road - 2019 Mix", "Blue (Deluxe Edition)" → the album's own name.
+const EDITION = /\s*(?:[-–—:]\s*|[(\[]\s*)(?:\d{4}\s+|\d+(?:st|nd|rd|th)\s+)?(?:remaster(?:ed)?|deluxe|expanded|anniversary|super deluxe|bonus|special|collector'?s|legacy|mono|stereo|\d{4}\s+mix|edition|version|reissue)\b[^)\]]*[)\]]?\s*$/i;
+const cleanTitle = (ti) => { let x = String(ti || ''), y; while ((y = x.replace(EDITION, '')) !== x && y) x = y; return x.trim() || String(ti || ''); };
 async function enrichRecord(rec, force = false) {
   if (rec.enrichedAt && (rec.enrichV || 1) >= ENRICH_V && !force) return false;
+  if ((rec.enrichV || 1) < 3) {
+    // v3: edition tags like "(Remastered)" hid many records from MusicBrainz; look again.
+    if (cleanTitle(rec.title) !== rec.title) { rec.title = cleanTitle(rec.title); if (!rec.mbRelease) rec.mbid = ''; }
+    if (!rec.labelArt && !rec.labelPhoto) rec.labelAt = 0;
+  }
   let rg = rec.mbid;
   if (!rg) {
-    const q = `releasegroup:"${rec.title.replace(/"/g, '')}" AND artist:"${rec.artist.replace(/"/g, '')}"`;
+    const q = `releasegroup:"${cleanTitle(rec.title).replace(/"/g, '')}" AND artist:"${rec.artist.replace(/"/g, '')}"`;
     const j = await mb('release-group?' + new URLSearchParams({ query: q, limit: '3' }));
     const hit = (j['release-groups'] || []).find((g) => (g.score || 0) >= 80);
     rg = hit && hit.id;
@@ -622,16 +630,41 @@ function coverHtml(r, opts = {}) {
   }
   return `<div class="cover ${tone}">${ph}${img}${marks}</div>`;
 }
-const LABEL_TONES = [['#d6a03a', '#2b211a'], ['#1f5f5b', '#efe6d6'], ['#a4502f', '#efe6d6'], ['#efe6d6', '#2b211a'], ['#2b211a', '#d6a03a']];
+// Paper and ink pairs seen on real pressings (no label's logo copied: just colours and print layout).
+const LABEL_TONES = [
+  ['#e9e1cf', '#2a2522', '#9b2a22'], ['#b3271f', '#f4ead6', '#f4ead6'], ['#1d2c4d', '#e8dcc0', '#d6a03a'],
+  ['#151312', '#d8d2c6', '#c9a44a'], ['#d9772b', '#241a14', '#241a14'], ['#2f5d3a', '#efe6d6', '#efe6d6'], ['#d8c9a3', '#3b2a1e', '#1f5f5b'],
+];
+function drawnLabelSvg(r) {
+  const h = hash(r.id || r.title || '');
+  const [paper, ink, accent] = LABEL_TONES[h % LABEL_TONES.length];
+  const id = 'lb' + (h % 100000);
+  const brand = esc((r.label || BRAND.name).toUpperCase());
+  const cut = (x, n) => (x.length > n ? x.slice(0, n - 1) + '…' : x);
+  const cat = esc(r.catalogNo || ('LP-' + String(1000 + (h % 9000))));
+  return `<svg class="lsvg" viewBox="0 0 200 200" aria-hidden="true"><defs>
+    <radialGradient id="${id}g" cx="42%" cy="38%" r="75%"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset=".6" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".22"/></radialGradient>
+    <filter id="${id}n"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" seed="${h % 50}"/><feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .22 0"/><feComposite in2="SourceGraphic" operator="in"/></filter>
+    <path id="${id}t" d="M 36 100 A 64 64 0 0 1 164 100"/><path id="${id}b" d="M 30 100 A 70 70 0 0 0 170 100"/></defs>
+    <circle cx="100" cy="100" r="100" fill="${paper}"/>
+    <circle cx="100" cy="100" r="92" fill="none" stroke="${accent}" stroke-width="1.4" opacity=".85"/>
+    <circle cx="100" cy="100" r="88.5" fill="none" stroke="${accent}" stroke-width=".5" opacity=".7"/>
+    <text font-family="DM Mono, monospace" font-size="11" font-weight="500" letter-spacing="3.2" fill="${accent}" text-anchor="middle"><textPath href="#${id}t" startOffset="50%">${cut(brand, 18)}</textPath></text>
+    <text x="38" y="104" font-family="Fraunces, Georgia, serif" font-size="13" font-weight="600" fill="${ink}">A</text>
+    <text x="162" y="98" font-family="DM Mono, monospace" font-size="6.5" fill="${ink}" text-anchor="end">33⅓</text>
+    <text x="162" y="106" font-family="DM Mono, monospace" font-size="5" fill="${ink}" text-anchor="end" opacity=".75">RPM</text>
+    <text x="100" y="126" font-family="Fraunces, Georgia, serif" font-size="12.5" font-weight="600" font-style="italic" fill="${ink}" text-anchor="middle">${esc(cut(r.title || '', 22))}</text>
+    <text x="100" y="140" font-family="Fraunces, Georgia, serif" font-size="9.5" font-weight="300" font-style="italic" fill="${ink}" text-anchor="middle" opacity=".9">${esc(cut(r.artist || '', 28))}</text>
+    <text font-family="DM Mono, monospace" font-size="5.2" letter-spacing="1.6" fill="${ink}" text-anchor="middle" opacity=".7"><textPath href="#${id}b" startOffset="50%">STEREO · ${cat}${r.year ? ' · ℗ ' + esc(r.year) : ''}</textPath></text>
+    <circle cx="100" cy="100" r="100" filter="url(#${id}n)" fill="${paper}"/>
+    <circle cx="100" cy="100" r="100" fill="url(#${id}g)"/>
+  </svg>`;
+}
 function vinylHtml(r, cls = '') {
   const art = r.labelPhoto || r.labelArt;
   if (art) return `<div class="vinyl ${cls}"><div class="label photo" style="background-image:url('${esc(art).replace(/'/g, '%27')}');background-size:${(r.labelZoom || 1) * 100}%"></div></div>`;
-  // No photo of the original label: draw a paper label in the app's own style.
-  const [bg, ink] = LABEL_TONES[hash(r.id || r.title || '') % LABEL_TONES.length];
-  return `<div class="vinyl ${cls}"><div class="label drawn" style="--lb:${bg};--li:${ink}">
-    <span class="l-top">${esc(r.label || BRAND.name)}</span>
-    <span class="l-title">${esc(r.title || '')}</span><span class="l-artist">${esc(r.artist || '')}</span>
-    <span class="l-side">A</span><span class="l-rpm">33⅓</span></div></div>`;
+  // No photo of the original label: a printed paper label in the app's own design.
+  return `<div class="vinyl ${cls}"><div class="label drawn">${drawnLabelSvg(r)}</div></div>`;
 }
 const isMatched = (r) => r.spotify && (r.spotify.state === 'matched' || r.spotify.state === 'manual');
 function decadeOf(y) { return y ? Math.floor(y / 10) * 10 : null; }
@@ -860,7 +893,7 @@ function showResults(el, items) {
     const b = e.target.closest('.result'); if (!b) return;
     const it = items[+b.dataset.i];
     draft = newRecord({
-      title: it.title, artist: it.artist, year: it.year ? +it.year : '', genre: it.genre || '',
+      title: cleanTitle(it.title), artist: it.artist, year: it.year ? +it.year : '', genre: it.genre || '',
       label: it.label || '', catalogNo: it.catalogNo || '', barcode: it.barcode || '', cover: it.cover || '',
       mbid: it.mbid || '', mbRelease: it.mbRelease || '',
     });
