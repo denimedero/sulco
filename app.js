@@ -716,27 +716,14 @@ function anniversaries(days = 7) {
 
 const nextView = () => ({ grid: 'spines', spines: 'list', list: 'grid' }[prefs.shelfView] || 'grid');
 
-// Records standing on a shelf, seen by their spines. Hover or first tap tilts one out to show
-// its sleeve; a second tap (or a click on the sleeve) opens it.
+// Records standing on a shelf, edge-on, that open up in a fan as you browse (see fan.js).
 function drawSpines(el, list) {
-  el.className = 'spines';
-  el.innerHTML = list.map((r) => {
-    const src = r.photo || r.cover;
-    const h = hash(r.id);
-    return `<a class="sp" href="#/lp/${r.id}" data-id="${r.id}" style="--w:${22 + (h % 3) * 3}px;--hue:${h % 360}">
-      <span class="edge"${src ? ` style="background-image:url('${esc(src).replace(/'/g, '%27')}')"` : ''}></span>
-      <span class="txt"><b>${esc(r.title)}</b><i>${esc(r.artist)}</i></span>
-      <span class="face">${coverHtml(r, { plain: true })}</span></a>`;
-  }).join('');
-  const pull = (a) => { el.querySelectorAll('.sp.out').forEach((x) => x !== a && x.classList.remove('out')); a.classList.add('out'); };
-  el.querySelectorAll('.sp').forEach((a) => {
-    a.addEventListener('mouseenter', () => pull(a));
-    a.addEventListener('focus', () => pull(a));
-    a.addEventListener('click', (e) => {
-      if (!a.classList.contains('out')) { e.preventDefault(); pull(a); crackle(); a.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); }
-    });
+  el.className = '';
+  Fan(el, list.map((r) => ({ id: r.id, src: r.photo || r.cover, title: r.title, artist: r.artist,
+    meta: [r.year, r.label].filter(Boolean).join(' · ') })), {
+    onOpen: (it) => { location.hash = '#/lp/' + it.id; },
+    onFocus: () => { try { crackle(); } catch {} },
   });
-  el.addEventListener('mouseleave', () => el.querySelectorAll('.sp.out').forEach((x) => x.classList.remove('out')));
 }
 
 function renderShelf() {
