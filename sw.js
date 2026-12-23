@@ -1,5 +1,5 @@
 // Cache simples para o app abrir offline. Chamadas a APIs externas não passam pelo cache.
-const CACHE = 'sulco-v15';
+const CACHE = 'sulco-v16';
 const ASSETS = ['./', 'index.html', 'styles.css', 'config.js', 'i18n.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png', 'icons/logo/longplayers-small-color.svg', 'icons/logo/longplayers-small-color-on-dark.svg', 'icons/favicon.svg'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {
