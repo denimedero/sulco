@@ -457,6 +457,27 @@ async function fetchCredits(rec) {
   return true;
 }
 
+// The record's centre label: a photo of the original pressing's label (Cover Art Archive "Medium").
+async function findLabelArt(rec) {
+  if (rec.labelAt || rec.labelPhoto) return false;
+  const ids = [...new Set([rec.mbRelease, ...(rec.vinylCovers || []).map((v) => v.id)].filter(Boolean))].slice(0, 6);
+  if (!ids.length) return false;
+  let found = '';
+  for (const id of ids) {
+    try {
+      const r = await fetch('https://coverartarchive.org/release/' + id);
+      if (!r.ok) continue;
+      const imgs = ((await r.json()).images || []).filter((im) => (im.types || []).includes('Medium'));
+      const best = imgs.find((im) => /\b(a|1)\b|side a|label/i.test(im.comment || '')) || imgs[0];
+      if (best) { found = best.thumbnails?.['500'] || best.thumbnails?.large || best.image; break; }
+    } catch (e) { /* offline */ }
+  }
+  rec.labelArt = found || '';
+  rec.labelAt = Date.now();
+  await saveRecord(rec);
+  return !!found;
+}
+
 let enrichBusy = false, enrichAgain = false;
 async function enrichPending() {
   if (enrichBusy) { enrichAgain = true; return; }
@@ -466,13 +487,14 @@ async function enrichPending() {
     let todo;
     do {
       enrichAgain = false;
-      todo = RECORDS.filter((x) => !tried.has(x.id) && (!x.enrichedAt || (x.enrichV || 1) < ENRICH_V || (x.mbRelease && !x.creditsAt)));
+      todo = RECORDS.filter((x) => !tried.has(x.id) && (!x.enrichedAt || (x.enrichV || 1) < ENRICH_V || (x.mbRelease && !x.creditsAt) || (x.mbRelease && !x.labelAt && !x.labelPhoto)));
     for (const r of todo) {
       tried.add(r.id);
       try {
         const did = await enrichRecord(r);
         const gotCredits = await fetchCredits(r);
-        if ((did || gotCredits) && location.hash === '#/lp/' + r.id) renderDetail(r.id);
+        const gotLabel = await findLabelArt(r).catch(() => false);
+        if ((did || gotCredits || gotLabel) && location.hash === '#/lp/' + r.id) renderDetail(r.id);
       } catch (e) { /* offline or rate limited: try again next time */ }
     }
     } while (todo.length && enrichAgain);
@@ -568,9 +590,16 @@ function coverHtml(r, opts = {}) {
   }
   return `<div class="cover ${tone}">${ph}${img}${marks}</div>`;
 }
+const LABEL_TONES = [['#d6a03a', '#2b211a'], ['#1f5f5b', '#efe6d6'], ['#a4502f', '#efe6d6'], ['#efe6d6', '#2b211a'], ['#2b211a', '#d6a03a']];
 function vinylHtml(r, cls = '') {
-  const src = r.photo || r.cover;
-  return `<div class="vinyl ${cls}"><div class="label" style="${src ? `background-image:url('${esc(src).replace(/'/g, '%27')}')` : ''}"></div></div>`;
+  const art = r.labelPhoto || r.labelArt;
+  if (art) return `<div class="vinyl ${cls}"><div class="label photo" style="background-image:url('${esc(art).replace(/'/g, '%27')}')"></div></div>`;
+  // No photo of the original label: draw a paper label in the app's own style.
+  const [bg, ink] = LABEL_TONES[hash(r.id || r.title || '') % LABEL_TONES.length];
+  return `<div class="vinyl ${cls}"><div class="label drawn" style="--lb:${bg};--li:${ink}">
+    <span class="l-top">${esc(r.label || BRAND.name)}</span>
+    <span class="l-title">${esc(r.title || '')}</span><span class="l-artist">${esc(r.artist || '')}</span>
+    <span class="l-side">A</span><span class="l-rpm">33⅓</span></div></div>`;
 }
 const isMatched = (r) => r.spotify && (r.spotify.state === 'matched' || r.spotify.state === 'manual');
 function decadeOf(y) { return y ? Math.floor(y / 10) * 10 : null; }
@@ -984,19 +1013,27 @@ function renderDetail(id) {
       return `<a href="#/person/${esc(c.id)}" class="person"><b>${esc(c.name)}</b><span>${esc(c.roles.join(', '))}</span>${n ? `<em>${t('also_on', { n })}</em>` : ''}</a>`; }).join('')}</div>` : '';
 
   view().innerHTML = `
-    <a class="back" href="#/">‹ ${t('back_shelf')}</a>
+    <section class="hero">
+      <div class="hero-bg" aria-hidden="true">${(r.photo || r.cover) ? `<img src="${esc(r.photo || r.cover)}" alt="">` : ''}</div>
+      <div class="hero-in">
+        <a class="back" href="#/">‹ ${t('back_shelf')}</a>
+        <div class="hero-grid">
+          <div class="sleeve-stage" id="stage">
+            ${vinylHtml(r)}
+            ${coverHtml(r, { plain: true })}
+            <span class="hint">${t('tap_disc')}</span>
+          </div>
+          <div class="detail-head"><h1>${esc(r.title)}</h1><div class="artist">${esc(r.artist)}${r.year ? ` <span class="yr">· ${esc(r.year)}</span>` : ''}</div></div>
+        </div>
+      </div>
+    </section>
     <div class="detail-grid">
       <div>
-        <div class="sleeve-stage" id="stage">
-          ${vinylHtml(r)}
-          ${coverHtml(r, { plain: true })}
-          <span class="hint">${t('tap_disc')}</span>
-        </div>
-        <div class="row" style="justify-content:center;margin-top:-10px"><button class="btn ghost small" id="pickcover">${t('change_cover')}</button></div>
+        <div class="row" style="justify-content:center"><button class="btn ghost small" id="pickcover">${t('change_cover')}</button>
+          <label class="btn ghost small">${t('label_photo')}<input type="file" accept="image/*" capture="environment" id="labelfile" hidden></label></div>
         <div id="coverpicker"></div>
       </div>
       <div>
-        <div class="detail-head"><h1>${esc(r.title)}</h1><div class="artist">${esc(r.artist)}</div></div>
         <dl class="facts">${facts.map(([k, v]) => `<div><dt>${t(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
         ${r.notes ? `<p style="white-space:pre-wrap">${esc(r.notes)}</p>` : ''}
         <a class="btn block turntable-btn" href="#/play/${r.id}"><span class="disc"></span>${t('turntable_mode')}</a>
@@ -1056,6 +1093,11 @@ function renderDetail(id) {
   if ($('#qprio')) $('#qprio').onclick = (e) => { const b = e.target.closest('button'); if (b) qsave({ priority: (r.priority || 0) === +b.dataset.p ? 0 : +b.dataset.p }); };
   $('#logplay').onclick = async () => { logPlay(r); crackle(); renderDetail(id); };
   $('#pickcover').onclick = () => drawCoverPicker(r);
+  $('#labelfile').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    r.labelPhoto = await downscale(f, 700);
+    await saveRecord(r); renderDetail(r.id);
+  };
   $('#ikind').onchange = (e) => { prefs.insertKind = e.target.value; savePrefs(); };
   $('#findscans').onclick = async (e) => {
     const b = e.target; b.disabled = true; b.textContent = t('finding');

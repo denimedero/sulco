@@ -442,3 +442,38 @@ main { padding-bottom: calc(118px + var(--safe-b)); }
 .brand .logo.dark, body.room .brand .logo.light { display: none; }
 body.room .brand .logo.dark { display: block; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* record page hero: the sleeve blown up and blurred behind, text on a steady dark scrim */
+.hero { position: relative; margin: -16px -18px 22px; padding: 14px 18px 34px; overflow: hidden; color: var(--paper); isolation: isolate; }
+.hero-bg { position: absolute; inset: 0; z-index: -2; background: #2a2420; }
+.hero-bg img { position: absolute; inset: -12%; width: 124%; height: 124%; object-fit: cover;
+  filter: blur(34px) saturate(1.15); transform: scale(1.08); opacity: .95; }
+.hero::before { content: ""; position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(180deg, rgba(20,15,12,.55) 0%, rgba(20,15,12,.62) 55%, rgba(20,15,12,.78) 100%), var(--grain); }
+.hero::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 26px; z-index: -1;
+  background: linear-gradient(180deg, transparent, var(--paper)); opacity: .0; }
+.hero .back { color: rgba(239,230,214,.8); }
+.hero-grid { display: grid; gap: 4px; margin-top: 10px; }
+.hero .sleeve-stage { margin-bottom: 30px; }
+.hero .sleeve-stage .hint { color: rgba(239,230,214,.65); }
+.hero .detail-head h1 { color: var(--paper); text-shadow: 0 2px 18px rgba(0,0,0,.35); }
+.hero .detail-head .artist { color: rgba(239,230,214,.86); }
+.hero .detail-head .yr { font-style: normal; font: 500 12px/1 var(--mono); letter-spacing: 1px; opacity: .8; vertical-align: middle; }
+@media (min-width: 820px) {
+  .hero { margin: -16px calc(50% - 50vw) 28px; padding: 24px calc(50vw - 50% + 18px) 44px; }
+  .hero-grid { grid-template-columns: 520px minmax(0, 1fr); align-items: center; gap: 40px; }
+  .hero .detail-head h1 { font-size: 52px; line-height: 1.02; }
+  .hero .detail-head .artist { font-size: 28px; margin-top: 10px; }
+}
+.hero .sleeve-stage .cover { box-shadow: 0 0 0 1px rgba(255,255,255,.10), 0 18px 40px rgba(0,0,0,.45); }
+
+/* centre label: the original's photo, or a drawn paper label */
+.vinyl .label.photo { background-size: cover; background-position: center; }
+.vinyl .label.drawn { background: var(--lb); color: var(--li); container-type: inline-size; }
+.vinyl .label.drawn::before { content: ""; position: absolute; inset: 6%; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--li) 35%, transparent); }
+.vinyl .label.drawn span { position: absolute; left: 12%; right: 12%; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.1; }
+.vinyl .label.drawn .l-top { top: 16%; font: 500 7cqw/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; opacity: .8; }
+.vinyl .label.drawn .l-title { top: 62%; font: italic 600 9.5cqw/1.1 var(--serif); }
+.vinyl .label.drawn .l-artist { top: 75%; font: 300 7.5cqw/1.1 var(--serif); font-style: italic; }
+.vinyl .label.drawn .l-side { left: 12%; right: auto; top: 44%; font: 600 9cqw/1 var(--serif); }
+.vinyl .label.drawn .l-rpm { left: auto; right: 12%; top: 45%; font: 500 6.5cqw/1 var(--mono); opacity: .8; }
