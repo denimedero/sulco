@@ -458,7 +458,38 @@ async function fetchCredits(rec) {
 }
 
 // The record's centre label: a photo of the original pressing's label (Cover Art Archive "Medium").
+// Some archive photos show the whole record, not just the label. Look at the ring where the
+// grooves would be: dark ring + lighter centre means a full disc, so zoom into the middle.
+function labelZoomFor(src) {
+  return new Promise((res) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const N = 64, c = document.createElement('canvas'); c.width = c.height = N;
+        const g = c.getContext('2d'); g.drawImage(img, 0, 0, N, N);
+        const d = g.getImageData(0, 0, N, N).data;
+        let ring = 0, rn = 0, mid = 0, mn = 0;
+        for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+          const r = Math.hypot(x + 0.5 - N / 2, y + 0.5 - N / 2) / (N / 2);
+          const i = (y * N + x) * 4, l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          if (r > 0.62 && r < 0.88) { ring += l; rn++; } else if (r < 0.3) { mid += l; mn++; }
+        }
+        ring /= rn; mid /= mn;
+        res(ring < 60 && mid > ring + 35 ? 2.9 : 1);
+      } catch (e) { res(1); } // image not readable here: leave it as it is
+    };
+    img.onerror = () => res(1);
+    img.src = src;
+  });
+}
+
 async function findLabelArt(rec) {
+  if ((rec.labelArt || rec.labelPhoto) && rec.labelZoom === undefined) {
+    rec.labelZoom = await labelZoomFor(rec.labelPhoto || rec.labelArt);
+    await saveRecord(rec);
+    return rec.labelZoom !== 1;
+  }
   if (rec.labelAt || rec.labelPhoto) return false;
   const ids = [...new Set([rec.mbRelease, ...(rec.vinylCovers || []).map((v) => v.id)].filter(Boolean))].slice(0, 6);
   if (!ids.length) return false;
@@ -469,11 +500,12 @@ async function findLabelArt(rec) {
       if (!r.ok) continue;
       const imgs = ((await r.json()).images || []).filter((im) => (im.types || []).includes('Medium'));
       const best = imgs.find((im) => /\b(a|1)\b|side a|label/i.test(im.comment || '')) || imgs[0];
-      if (best) { found = best.thumbnails?.['500'] || best.thumbnails?.large || best.image; break; }
+      if (best) { found = (best.thumbnails?.['500'] || best.thumbnails?.large || best.image || '').replace(/^http:/, 'https:'); break; }
     } catch (e) { /* offline */ }
   }
   rec.labelArt = found || '';
   rec.labelAt = Date.now();
+  if (found) rec.labelZoom = await labelZoomFor(found);
   await saveRecord(rec);
   return !!found;
 }
@@ -487,15 +519,15 @@ async function enrichPending() {
     let todo;
     do {
       enrichAgain = false;
-      todo = RECORDS.filter((x) => !tried.has(x.id) && (!x.enrichedAt || (x.enrichV || 1) < ENRICH_V || (x.mbRelease && !x.creditsAt) || (x.mbRelease && !x.labelAt && !x.labelPhoto)));
+      todo = RECORDS.filter((x) => !tried.has(x.id) && (!x.enrichedAt || (x.enrichV || 1) < ENRICH_V || (x.mbRelease && !x.creditsAt) || (x.mbRelease && !x.labelAt && !x.labelPhoto) || ((x.labelArt || x.labelPhoto) && x.labelZoom === undefined)));
     for (const r of todo) {
       tried.add(r.id);
-      try {
-        const did = await enrichRecord(r);
-        const gotCredits = await fetchCredits(r);
-        const gotLabel = await findLabelArt(r).catch(() => false);
-        if ((did || gotCredits || gotLabel) && location.hash === '#/lp/' + r.id) renderDetail(r.id);
-      } catch (e) { /* offline or rate limited: try again next time */ }
+      // Each step on its own: a busy MusicBrainz must not hold back the label photo, and so on.
+      const needsEnrich = !r.enrichedAt || (r.enrichV || 1) < ENRICH_V;
+      const did = needsEnrich ? await enrichRecord(r).catch(() => false) : false;
+      const gotCredits = await fetchCredits(r).catch(() => false);
+      const gotLabel = await findLabelArt(r).catch(() => false);
+      if ((did || gotCredits || gotLabel) && location.hash === '#/lp/' + r.id) renderDetail(r.id);
     }
     } while (todo.length && enrichAgain);
   } finally { enrichBusy = false; }
@@ -593,7 +625,7 @@ function coverHtml(r, opts = {}) {
 const LABEL_TONES = [['#d6a03a', '#2b211a'], ['#1f5f5b', '#efe6d6'], ['#a4502f', '#efe6d6'], ['#efe6d6', '#2b211a'], ['#2b211a', '#d6a03a']];
 function vinylHtml(r, cls = '') {
   const art = r.labelPhoto || r.labelArt;
-  if (art) return `<div class="vinyl ${cls}"><div class="label photo" style="background-image:url('${esc(art).replace(/'/g, '%27')}')"></div></div>`;
+  if (art) return `<div class="vinyl ${cls}"><div class="label photo" style="background-image:url('${esc(art).replace(/'/g, '%27')}');background-size:${(r.labelZoom || 1) * 100}%"></div></div>`;
   // No photo of the original label: draw a paper label in the app's own style.
   const [bg, ink] = LABEL_TONES[hash(r.id || r.title || '') % LABEL_TONES.length];
   return `<div class="vinyl ${cls}"><div class="label drawn" style="--lb:${bg};--li:${ink}">
@@ -1096,6 +1128,7 @@ function renderDetail(id) {
   $('#labelfile').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     r.labelPhoto = await downscale(f, 700);
+    r.labelZoom = await labelZoomFor(r.labelPhoto);
     await saveRecord(r); renderDetail(r.id);
   };
   $('#ikind').onchange = (e) => { prefs.insertKind = e.target.value; savePrefs(); };
