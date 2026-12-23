@@ -1356,7 +1356,17 @@ async function renderPlayer(id) {
   view().innerHTML = `
     <div class="player">
       <a class="back" href="#/lp/${r.id}">‹ ${esc(r.title)}</a>
-      <div class="platter" id="platter"><div class="mat"></div>${vinylHtml(r)}<div class="spindle"></div></div>
+      <div class="deck">
+        <div class="platter" id="platter"><div class="mat"></div>${vinylHtml(r)}<div class="spindle"></div></div>
+        <svg class="tonearm" id="arm" viewBox="0 0 100 240" aria-hidden="true">
+          <circle cx="72" cy="26" r="20" fill="#2e2b28" stroke="#4a4640" stroke-width="2"/><circle cx="72" cy="26" r="7" fill="#9c978f"/>
+          <rect x="66" y="-4" width="12" height="14" rx="3" fill="#3a3733"/>
+          <path d="M72 26 L72 150 Q72 186 46 206" fill="none" stroke="#c9c4bb" stroke-width="5" stroke-linecap="round"/>
+          <rect x="30" y="198" width="26" height="30" rx="3" transform="rotate(32 43 213)" fill="#2e2b28" stroke="#6b665e" stroke-width="1.5"/>
+          <rect x="38" y="222" width="4" height="8" transform="rotate(32 43 213)" fill="#e0a63a"/></svg>
+        <div class="deck-controls"><div class="readout" id="readout">33⅓ RPM</div>
+          <div class="speed" id="speed"><button data-rpm="33" class="on">33</button><button data-rpm="45">45</button></div></div>
+      </div>
       <div class="now">
         <span class="eyebrow" id="pside">${t('pl_ready_to_play')}</span>
         <h2 id="ptitle">${esc(r.title)}</h2>
@@ -1371,7 +1381,18 @@ async function renderPlayer(id) {
     </div>`;
   if ($('#pinserts')) $('#pinserts').onclick = (e) => { const f = e.target.closest('figure'); if (f) openViewer(r, +f.dataset.i + 1); };
   const vinyl = $('#platter .vinyl');
-  vinyl.onclick = () => { vinyl.classList.toggle('spinning'); if (vinyl.classList.contains('spinning')) crackle(); };
+  vinyl.onclick = () => {
+    if (window.DeviceOrientationEvent?.requestPermission) DeviceOrientationEvent.requestPermission().catch(() => {}); // iPhone asks once
+    vinyl.classList.toggle('spinning'); if (vinyl.classList.contains('spinning')) crackle();
+  };
+  // The arm follows the record: down while it turns, back on its rest when it stops.
+  new MutationObserver(() => $('#arm')?.classList.toggle('down', vinyl.classList.contains('spinning'))).observe(vinyl, { attributes: true, attributeFilter: ['class'] });
+  $('#speed').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    $$('#speed button').forEach((x) => x.classList.toggle('on', x === b));
+    vinyl.classList.toggle('rpm45', b.dataset.rpm === '45');
+    if (!vinyl.classList.contains('spinning')) $('#readout').textContent = (b.dataset.rpm === '45' ? '45' : '33⅓') + ' RPM';
+  };
 
   let list = r.spotify?.trackList || [];
   if (isMatched(r) && !list.length && SP.connected()) { try { list = await albumTracks(r); } catch (e) { /* offline */ } }
@@ -1436,6 +1457,7 @@ async function renderPlayer(id) {
       $('#ptitle').textContent = item.name;
       $('#pside').textContent = `${t('side', { s: current.s })} · ${current.s}${idx + 1}`;
       $('#pbar').style.width = ((st.progress_ms || 0) / (item.duration_ms || 1) * 100) + '%';
+      if ($('#readout')) $('#readout').textContent = `${current.s}${idx + 1} ${fmtMs(st.progress_ms)}`;
       $$('#ptracks li').forEach((li) => li.classList.toggle('playing', li.dataset.uri === item.uri));
       vinyl.classList.toggle('spinning', !!st.is_playing);
       $('#ppause').textContent = st.is_playing ? '❚❚' : '▶';
@@ -1454,6 +1476,15 @@ async function renderPlayer(id) {
     }
   };
 }
+
+// Light on the grooves moves with the phone's tilt (or the pointer on a computer).
+(() => {
+  let raf = 0, tilt = 0;
+  const apply = () => { raf = 0; document.querySelectorAll('.vinyl').forEach((v) => v.style.setProperty('--tilt', tilt + 'deg')); };
+  const set = (deg) => { tilt = Math.max(-60, Math.min(60, deg)); if (!raf) raf = requestAnimationFrame(apply); };
+  window.addEventListener('deviceorientation', (e) => { if (e.gamma != null) set(e.gamma * 2 + (e.beta || 0) * 0.5); });
+  window.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') set((e.clientX / innerWidth - 0.5) * 80); });
+})();
 
 // ---------- Barcode scanner (camera) ----------
 async function scanBarcode() {

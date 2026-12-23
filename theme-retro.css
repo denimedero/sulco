@@ -1,0 +1,86 @@
+/* Retro-tech-minimal layer: a well-made 70s hi-fi, not a scrapbook.
+   Colour comes from the covers; mustard is only the "lamp on" for whatever is active.
+   Serif only for record titles; sans for UI; mono for numbers, like an equipment readout. */
+:root {
+  --paper: #ebe6de; --paper2: #e0d9cd; --card: #f3efe8; --line: #d9d1c4;
+  --ink: #1d1b18; --ink2: #3a362f; --muted: #8a8277; --lamp: #e0a63a;
+  --radius: 12px;
+}
+body { background-image: none; }
+.topbar { background: color-mix(in srgb, var(--paper) 88%, transparent); border-bottom-color: transparent; }
+
+/* type */
+h1 { font-family: var(--serif); }
+h2 { font: 600 13px/1 var(--sans); letter-spacing: 2.4px; text-transform: uppercase; color: var(--ink2); margin: 38px 0 14px; }
+.section-head h2 { margin: 0; }
+.section-head { margin: 40px 0 14px; }
+.eyebrow, .section-head .eyebrow { font: 500 10.5px/1 var(--mono); letter-spacing: 1.4px; color: var(--muted); }
+.section-head a.eyebrow { text-decoration: none; }
+
+/* fewer boxes */
+.card, .tile, .facts, .person, .anni, .dive-card { border: 0; box-shadow: none; }
+.card, .tile { background: var(--card); }
+.facts { background: transparent; border-radius: 0; border-top: 1px solid var(--line); }
+.facts div { box-shadow: none; border-bottom: 1px solid var(--line); padding: 12px 0; }
+.facts dt { font: 500 10px/1 var(--mono); letter-spacing: 1.4px; }
+.facts dd { font: 500 18px/1.2 var(--mono); letter-spacing: .5px; }
+.tile b { font: 500 30px/1 var(--mono); letter-spacing: -1px; }
+.stats { font-size: 10.5px; }
+.stats b { font: 500 13px/1 var(--mono); }
+
+/* buttons: hardware keys */
+.btn { border-radius: 10px; font-weight: 600; letter-spacing: .2px; }
+.btn.ghost { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+.btn.secondary { border-width: 1px; }
+.chip { border-radius: 8px; border-width: 1px; font-size: 13px; }
+.chip.on { background: var(--ink); color: var(--paper); position: relative; padding-left: 24px; }
+.chip.on::before { content: ""; position: absolute; left: 10px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%;
+  background: var(--lamp); box-shadow: 0 0 6px var(--lamp); }
+.dive-chip { font-family: var(--sans); font-style: normal; }
+
+/* shelf: the covers do the talking */
+.shelf { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 26px 18px; }
+.lp .cover { border-radius: 2px; box-shadow: 0 1px 0 rgba(0,0,0,.06), 0 12px 24px -14px rgba(0,0,0,.45); }
+.lp .t { font: 600 14px/1.25 var(--sans); margin-top: 10px; }
+.lp .a { font-size: 10px; letter-spacing: 1px; }
+.cover::after { opacity: .55; } /* lighter sleeve wear */
+
+/* tab bar: lamp under the active key */
+.tabbar { background: color-mix(in srgb, #1d1b18 92%, transparent); border-color: transparent; }
+.tabbar a { color: #a39b8f; }
+.tabbar a.active { background: transparent; color: #f3efe8; }
+.tabbar a.active svg { stroke: #f3efe8; }
+.tabbar a.active::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--lamp); box-shadow: 0 0 8px var(--lamp); margin-top: 2px; }
+
+/* inserts: keep the paper, it is the real object */
+.insert-paper li { font-family: var(--serif); }
+
+/* ---------- turntable mode: a matte plinth, aluminium platter, a real tonearm ---------- */
+body.room { background: #161513; }
+.deck { position: relative; width: min(92vw, 470px); margin: 14px auto 8px; padding: 22px; border-radius: 18px;
+  background: linear-gradient(180deg, #252320, #1b1a18); box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 30px 60px rgba(0,0,0,.5); }
+.deck .platter { width: 84%; margin: 0; background: radial-gradient(circle, #2a2826 0 70%, #9c978f 70.5% 72%, #5e5a54 72.5% 73.5%, #2a2826 74%); box-shadow: 0 8px 20px rgba(0,0,0,.6); }
+.deck .platter .mat { inset: 3.5%; background: #121110; }
+.deck .platter .vinyl { inset: 5%; }
+.tonearm { position: absolute; right: 5%; top: 6%; width: 30%; height: 72%; pointer-events: none; transform-origin: 72% 11%;
+  transform: rotate(-22deg); transition: transform 1.2s cubic-bezier(.4,.1,.2,1); z-index: 3; }
+.tonearm.down { transform: rotate(4deg); }
+.deck-controls { position: absolute; right: 22px; bottom: 18px; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.readout { font: 500 12px/1 var(--mono); letter-spacing: 1.5px; color: #e0a63a; background: #0c0b0a; padding: 7px 9px; border-radius: 4px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.8); text-shadow: 0 0 6px rgba(224,166,58,.6); min-width: 86px; text-align: right; }
+.speed { display: flex; border-radius: 6px; overflow: hidden; box-shadow: inset 0 0 0 1px #3a3733; }
+.speed button { background: transparent; color: #8f887d; border: 0; font: 500 11px/1 var(--mono); padding: 7px 9px; cursor: pointer; }
+.speed button.on { color: #f3efe8; background: #2e2b28; }
+.speed button.on::after { content: "•"; color: var(--lamp); margin-left: 3px; text-shadow: 0 0 6px var(--lamp); }
+.vinyl.spinning.rpm45 { animation-duration: 1.333s; }
+/* sheen that follows the phone's tilt (or the pointer on a computer) */
+.vinyl { --tilt: 0deg; }
+.vinyl::after { content: ""; position: absolute; inset: 0; border-radius: 50%; pointer-events: none; mix-blend-mode: screen;
+  background: conic-gradient(from calc(20deg + var(--tilt)), transparent 0 8%, rgba(255,255,255,.16) 12%, transparent 18% 50%, rgba(255,255,255,.12) 58%, transparent 64%); }
+.vinyl.spinning::after { animation: counter 1.8s linear infinite; }
+.vinyl.spinning.rpm45::after { animation-duration: 1.333s; }
+@keyframes counter { to { transform: rotate(-360deg); } }
+.now h2 { font: 600 26px/1.1 var(--serif); letter-spacing: -.3px; text-transform: none; color: #f3efe8; margin: 6px 0 2px; }
+.deck { display: flex; flex-direction: column; }
+.deck-controls { position: static; flex-direction: row; align-items: center; justify-content: space-between; margin-top: 16px; }
+.tonearm.down { transform: rotate(13deg); }
