@@ -714,6 +714,31 @@ function anniversaries(days = 7) {
   }).filter((x) => x.days <= days && x.years > 0).sort((a, b) => a.days - b.days).slice(0, 4);
 }
 
+const nextView = () => ({ grid: 'spines', spines: 'list', list: 'grid' }[prefs.shelfView] || 'grid');
+
+// Records standing on a shelf, seen by their spines. Hover or first tap tilts one out to show
+// its sleeve; a second tap (or a click on the sleeve) opens it.
+function drawSpines(el, list) {
+  el.className = 'spines';
+  el.innerHTML = list.map((r) => {
+    const src = r.photo || r.cover;
+    const h = hash(r.id);
+    return `<a class="sp" href="#/lp/${r.id}" data-id="${r.id}" style="--w:${22 + (h % 3) * 3}px;--hue:${h % 360}">
+      <span class="edge"${src ? ` style="background-image:url('${esc(src).replace(/'/g, '%27')}')"` : ''}></span>
+      <span class="txt"><b>${esc(r.title)}</b><i>${esc(r.artist)}</i></span>
+      <span class="face">${coverHtml(r, { plain: true })}</span></a>`;
+  }).join('');
+  const pull = (a) => { el.querySelectorAll('.sp.out').forEach((x) => x !== a && x.classList.remove('out')); a.classList.add('out'); };
+  el.querySelectorAll('.sp').forEach((a) => {
+    a.addEventListener('mouseenter', () => pull(a));
+    a.addEventListener('focus', () => pull(a));
+    a.addEventListener('click', (e) => {
+      if (!a.classList.contains('out')) { e.preventDefault(); pull(a); crackle(); a.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); }
+    });
+  });
+  el.addEventListener('mouseleave', () => el.querySelectorAll('.sp.out').forEach((x) => x.classList.remove('out')));
+}
+
 function renderShelf() {
   if (!RECORDS.length) {
     view().innerHTML = `<div class="empty"><div class="vinyl spinning"><div class="label"></div></div>
@@ -744,7 +769,7 @@ function renderShelf() {
       <select id="sort" aria-label="Sort">
         ${['artist', 'surname', 'title', 'year', 'label', 'style', 'added'].map((k) => `<option value="${k}">${t('sort_' + k)}</option>`).join('')}
       </select>
-      <button class="iconbtn" id="viewtoggle" aria-label="Grid / list">${prefs.shelfView === 'grid' ? '☰' : '▦'}</button>
+      <button class="iconbtn" id="viewtoggle" aria-label="${t('view_' + nextView())}" title="${t('view_' + nextView())}">${{ grid: '▥', spines: '☰', list: '▦' }[prefs.shelfView] || '▥'}</button>
     </div>
     <div class="chips" id="chips">
       ${['owned', 'wish', 'all'].map((f) => `<button class="chip ${prefs.filter === f ? 'on' : ''}" data-f="${f}">${t('f_' + f)}</button>`).join('')}
@@ -762,6 +787,7 @@ function renderShelf() {
     const list = filteredRecords($('#q').value);
     const el = $('#shelf');
     if (!list.length) { el.className = ''; el.innerHTML = `<p class="empty">${t('nothing_found')}</p>`; return; }
+    if (prefs.shelfView === 'spines') { drawSpines(el, list); return; }
     el.className = prefs.shelfView === 'grid' ? 'shelf' : 'list';
     el.innerHTML = list.map((r) => prefs.shelfView === 'grid'
       ? `<a class="lp" href="#/lp/${r.id}">${coverHtml(r)}<div class="t">${r.status === 'wish' && r.priority ? `<span class="stars">${'★'.repeat(r.priority)}</span> ` : ''}${esc(r.title)}</div><div class="a">${esc(r.artist)}${r.year ? ' · ' + esc(r.year) : ''}</div></a>`
@@ -770,7 +796,7 @@ function renderShelf() {
   };
   $('#q').addEventListener('input', draw);
   $('#sort').addEventListener('change', (e) => { prefs.sort = e.target.value; savePrefs(); draw(); });
-  $('#viewtoggle').addEventListener('click', () => { prefs.shelfView = prefs.shelfView === 'grid' ? 'list' : 'grid'; savePrefs(); renderShelf(); });
+  $('#viewtoggle').addEventListener('click', () => { prefs.shelfView = nextView(); savePrefs(); renderShelf(); });
   $('#chips').addEventListener('click', (e) => {
     const b = e.target.closest('.chip'); if (!b) return;
     if (b.dataset.f) prefs.filter = b.dataset.f;
@@ -1362,10 +1388,10 @@ async function renderPlayer(id) {
           <defs><linearGradient id="alu" x1="0" x2="1"><stop offset="0" stop-color="#8d887f"/><stop offset=".45" stop-color="#f1ede6"/><stop offset=".6" stop-color="#cfc9bf"/><stop offset="1" stop-color="#7d786f"/></linearGradient></defs>
           <circle cx="72" cy="26" r="20" fill="#2e2b28" stroke="#4a4640" stroke-width="2"/><circle cx="72" cy="26" r="7" fill="#9c978f"/>
           <rect x="66" y="-4" width="12" height="14" rx="3" fill="#3a3733"/>
-          <path d="M72 26 L72 150 Q72 186 46 206" fill="none" stroke="url(#alu)" stroke-width="5.5" stroke-linecap="round"/>
-          <rect x="30" y="198" width="26" height="30" rx="3" transform="rotate(32 43 213)" fill="#2e2b28" stroke="#6b665e" stroke-width="1.5"/>
-          <rect x="38" y="222" width="4" height="8" transform="rotate(32 43 213)" fill="#e0a63a"/>
-          <path d="M40 229 L39 236" transform="rotate(32 43 213)" stroke="#e9e4da" stroke-width="1.2" stroke-linecap="round"/></svg>
+          <path d="M72 26 L72 150 Q72 186 47 206" fill="none" stroke="url(#alu)" stroke-width="5.5" stroke-linecap="round"/>
+          <rect x="36" y="203" width="14" height="20" rx="2" transform="rotate(32 43 213)" fill="#2e2b28" stroke="#6b665e" stroke-width="1.2"/>
+          <rect x="41" y="222" width="3" height="5" transform="rotate(32 43 213)" fill="#e0a63a"/>
+          <path d="M42.5 227 L42 232" transform="rotate(32 43 213)" stroke="#e9e4da" stroke-width="1.2" stroke-linecap="round"/></svg>
         <div class="deck-controls"><div class="readout" id="readout">33⅓ RPM</div>
           <div class="levers">
             <button class="lever" id="cue" aria-label="${t('cue_lever')}"><span class="slot"><span class="knob"></span></span><span class="cap">${t('cue_lever')}</span></button>
