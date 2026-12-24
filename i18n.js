@@ -3,7 +3,7 @@
 window.LANGS = { en: 'English', pt: 'Português' };
 window.STRINGS = {
   en: {
-    label_photo: 'Photograph the label',
+    label_photo: 'Photograph the label', cue_lever: 'Cue', view_grid: 'Covers', view_spines: 'Shelf', view_list: 'List',
     anni_title: 'Anniversaries this week', anni_today: 'turns {n} today', anni_in: 'turns {n} on {d}',
     dives_title: 'Deep dives', dives_eyebrow: 'Guided listening', see_all: 'See all',
     dives_intro: 'A short tour through a genre, one essential record at a time. Tick off the ones you own and wishlist the rest.',
@@ -124,7 +124,7 @@ window.STRINGS = {
     decade_label: '{d}s',
   },
   pt: {
-    label_photo: 'Fotografar o selo',
+    label_photo: 'Fotografar o selo', cue_lever: 'Braço', view_grid: 'Capas', view_spines: 'Prateleira', view_list: 'Lista',
     anni_title: 'Aniversários da semana', anni_today: 'faz {n} anos hoje', anni_in: 'faz {n} anos em {d}',
     dives_title: 'Mergulhos', dives_eyebrow: 'Audição guiada', see_all: 'Ver tudo',
     dives_intro: 'Um passeio curto por um gênero, um disco essencial por vez. Marque os que você tem e ponha o resto na lista de desejos.',

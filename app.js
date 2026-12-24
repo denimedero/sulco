@@ -53,7 +53,7 @@ function surnameKey(artist) {
 // ---------- prefs ----------
 const PREF_KEY = 'sulco.prefs';
 const prefs = Object.assign({
-  shelfView: 'grid', sort: 'artist', filter: 'owned', genre: '',
+  shelfView: 'spines', sort: 'artist', filter: 'owned', genre: '',
   clientId: '', lang: 'en', sound: true,
   playlistMode: 'full', tracksPerAlbum: 3,
   byGenre: true, byDecade: false, includeWish: false,
@@ -61,6 +61,8 @@ const prefs = Object.assign({
   currency: '', lastSync: 0,
 }, JSON.parse(localStorage.getItem(PREF_KEY) || '{}'));
 const savePrefs = () => localStorage.setItem(PREF_KEY, JSON.stringify(prefs));
+// v2: the fan shelf becomes everyone's default view once; after that the user's choice sticks.
+if (!prefs.viewV) { prefs.shelfView = 'spines'; prefs.viewV = 2; savePrefs(); }
 
 // ---------- i18n ----------
 function lang() {
@@ -714,6 +716,18 @@ function anniversaries(days = 7) {
   }).filter((x) => x.days <= days && x.years > 0).sort((a, b) => a.days - b.days).slice(0, 4);
 }
 
+const VIEWS = [['spines', '▥▥'], ['grid', '▦'], ['list', '☰']];
+
+// Records standing on a shelf, edge-on, that open up in a fan as you browse (see fan.js).
+function drawSpines(el, list) {
+  el.className = '';
+  Fan(el, list.map((r) => ({ id: r.id, src: r.photo || r.cover, title: r.title, artist: r.artist,
+    meta: [r.year, r.label].filter(Boolean).join(' · ') })), {
+    onOpen: (it) => { location.hash = '#/lp/' + it.id; },
+    onFocus: () => { try { crackle(); } catch {} },
+  });
+}
+
 function renderShelf() {
   if (!RECORDS.length) {
     view().innerHTML = `<div class="empty"><div class="vinyl spinning"><div class="label"></div></div>
@@ -744,7 +758,7 @@ function renderShelf() {
       <select id="sort" aria-label="Sort">
         ${['artist', 'surname', 'title', 'year', 'label', 'style', 'added'].map((k) => `<option value="${k}">${t('sort_' + k)}</option>`).join('')}
       </select>
-      <button class="iconbtn" id="viewtoggle" aria-label="Grid / list">${prefs.shelfView === 'grid' ? '☰' : '▦'}</button>
+
     </div>
     <div class="chips" id="chips">
       ${['owned', 'wish', 'all'].map((f) => `<button class="chip ${prefs.filter === f ? 'on' : ''}" data-f="${f}">${t('f_' + f)}</button>`).join('')}
@@ -752,7 +766,8 @@ function renderShelf() {
       ${genres.map((g) => `<button class="chip ${prefs.genre === g ? 'on' : ''}" data-g="${esc(g)}">${esc(g)}</button>`).join('')}
     </div>
     <div class="stats"><span><b>${o.length}</b> ${t('st_records')}</span><span><b>${matched}</b> ${t('st_spotify')}</span>
-      <span><b>${RECORDS.length - o.length}</b> ${t('st_wish')}</span></div>
+      <span><b>${RECORDS.length - o.length}</b> ${t('st_wish')}</span>
+      <span class="views" role="group" aria-label="View">${VIEWS.map(([k, ic]) => `<button class="${prefs.shelfView === k ? 'on' : ''}" data-v="${k}" aria-pressed="${prefs.shelfView === k}" title="${t('view_' + k)}">${t('view_' + k)}</button>`).join('')}</span></div>
     <div id="shelf"></div>`;
 
   if (pick) drawToday(pick);
@@ -762,6 +777,7 @@ function renderShelf() {
     const list = filteredRecords($('#q').value);
     const el = $('#shelf');
     if (!list.length) { el.className = ''; el.innerHTML = `<p class="empty">${t('nothing_found')}</p>`; return; }
+    if (prefs.shelfView === 'spines') { drawSpines(el, list); return; }
     el.className = prefs.shelfView === 'grid' ? 'shelf' : 'list';
     el.innerHTML = list.map((r) => prefs.shelfView === 'grid'
       ? `<a class="lp" href="#/lp/${r.id}">${coverHtml(r)}<div class="t">${r.status === 'wish' && r.priority ? `<span class="stars">${'★'.repeat(r.priority)}</span> ` : ''}${esc(r.title)}</div><div class="a">${esc(r.artist)}${r.year ? ' · ' + esc(r.year) : ''}</div></a>`
@@ -770,7 +786,11 @@ function renderShelf() {
   };
   $('#q').addEventListener('input', draw);
   $('#sort').addEventListener('change', (e) => { prefs.sort = e.target.value; savePrefs(); draw(); });
-  $('#viewtoggle').addEventListener('click', () => { prefs.shelfView = prefs.shelfView === 'grid' ? 'list' : 'grid'; savePrefs(); renderShelf(); });
+  document.querySelectorAll('.views button').forEach((b) => b.addEventListener('click', () => {
+    prefs.shelfView = b.dataset.v; savePrefs();
+    document.querySelectorAll('.views button').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); });
+    draw();
+  }));
   $('#chips').addEventListener('click', (e) => {
     const b = e.target.closest('.chip'); if (!b) return;
     if (b.dataset.f) prefs.filter = b.dataset.f;
@@ -1356,7 +1376,22 @@ async function renderPlayer(id) {
   view().innerHTML = `
     <div class="player">
       <a class="back" href="#/lp/${r.id}">‹ ${esc(r.title)}</a>
-      <div class="platter" id="platter"><div class="mat"></div>${vinylHtml(r)}<div class="spindle"></div></div>
+      <div class="deck">
+        <div class="platter" id="platter"><div class="mat"></div>${vinylHtml(r)}<div class="spindle"></div></div>
+        <svg class="tonearm" id="arm" viewBox="0 0 100 240" aria-hidden="true">
+          <defs><linearGradient id="alu" x1="0" x2="1"><stop offset="0" stop-color="#8d887f"/><stop offset=".45" stop-color="#f1ede6"/><stop offset=".6" stop-color="#cfc9bf"/><stop offset="1" stop-color="#7d786f"/></linearGradient></defs>
+          <circle cx="72" cy="26" r="20" fill="#2e2b28" stroke="#4a4640" stroke-width="2"/><circle cx="72" cy="26" r="7" fill="#9c978f"/>
+          <rect x="66" y="-4" width="12" height="14" rx="3" fill="#3a3733"/>
+          <path d="M72 26 L72 150 Q72 186 47 206" fill="none" stroke="url(#alu)" stroke-width="5.5" stroke-linecap="round"/>
+          <rect x="36" y="203" width="14" height="20" rx="2" transform="rotate(32 43 213)" fill="#2e2b28" stroke="#6b665e" stroke-width="1.2"/>
+          <rect x="41" y="222" width="3" height="5" transform="rotate(32 43 213)" fill="#e0a63a"/>
+          <path d="M42.5 227 L42 232" transform="rotate(32 43 213)" stroke="#e9e4da" stroke-width="1.2" stroke-linecap="round"/></svg>
+        <div class="deck-controls"><div class="readout" id="readout">33⅓ RPM</div>
+          <div class="levers">
+            <button class="lever" id="cue" aria-label="${t('cue_lever')}"><span class="slot"><span class="knob"></span></span><span class="cap">${t('cue_lever')}</span></button>
+            <button class="lever" id="speed" aria-label="33 / 45"><span class="slot"><span class="knob"></span></span><span class="cap">33 · 45</span></button>
+          </div></div>
+      </div>
       <div class="now">
         <span class="eyebrow" id="pside">${t('pl_ready_to_play')}</span>
         <h2 id="ptitle">${esc(r.title)}</h2>
@@ -1371,7 +1406,26 @@ async function renderPlayer(id) {
     </div>`;
   if ($('#pinserts')) $('#pinserts').onclick = (e) => { const f = e.target.closest('figure'); if (f) openViewer(r, +f.dataset.i + 1); };
   const vinyl = $('#platter .vinyl');
-  vinyl.onclick = () => { vinyl.classList.toggle('spinning'); if (vinyl.classList.contains('spinning')) crackle(); };
+  vinyl.onclick = () => {
+    if (window.DeviceOrientationEvent?.requestPermission) DeviceOrientationEvent.requestPermission().catch(() => {}); // iPhone asks once
+    vinyl.classList.toggle('spinning'); if (vinyl.classList.contains('spinning')) crackle();
+  };
+  // The arm follows the record: down while it turns, back on its rest when it stops.
+  new MutationObserver(() => $('#arm')?.classList.toggle('down', vinyl.classList.contains('spinning'))).observe(vinyl, { attributes: true, attributeFilter: ['class'] });
+  // Metal levers: speed 33/45, and the cue lever that lifts or lowers the arm (pause / play).
+  $('#speed').onclick = () => {
+    const on45 = $('#speed').classList.toggle('up');
+    vinyl.classList.toggle('rpm45', on45);
+    crackle();
+    if (!playerTimer) $('#readout').textContent = (on45 ? '45' : '33⅓') + ' RPM';
+  };
+  $('#cue').onclick = () => {
+    const lift = $('#cue').classList.toggle('up');
+    const pause = $('#ppause');
+    if (pause && !pause.disabled) { pause.click(); return; } // playing through Spotify: pause or resume
+    vinyl.classList.toggle('spinning', !lift);
+    if (!lift) crackle();
+  };
 
   let list = r.spotify?.trackList || [];
   if (isMatched(r) && !list.length && SP.connected()) { try { list = await albumTracks(r); } catch (e) { /* offline */ } }
@@ -1436,6 +1490,7 @@ async function renderPlayer(id) {
       $('#ptitle').textContent = item.name;
       $('#pside').textContent = `${t('side', { s: current.s })} · ${current.s}${idx + 1}`;
       $('#pbar').style.width = ((st.progress_ms || 0) / (item.duration_ms || 1) * 100) + '%';
+      if ($('#readout')) $('#readout').textContent = `${current.s}${idx + 1} ${fmtMs(st.progress_ms)}`;
       $$('#ptracks li').forEach((li) => li.classList.toggle('playing', li.dataset.uri === item.uri));
       vinyl.classList.toggle('spinning', !!st.is_playing);
       $('#ppause').textContent = st.is_playing ? '❚❚' : '▶';
@@ -1454,6 +1509,15 @@ async function renderPlayer(id) {
     }
   };
 }
+
+// Light on the grooves moves with the phone's tilt (or the pointer on a computer).
+(() => {
+  let raf = 0, tilt = 0;
+  const apply = () => { raf = 0; document.querySelectorAll('.vinyl').forEach((v) => v.style.setProperty('--tilt', tilt + 'deg')); };
+  const set = (deg) => { tilt = Math.max(-60, Math.min(60, deg)); if (!raf) raf = requestAnimationFrame(apply); };
+  window.addEventListener('deviceorientation', (e) => { if (e.gamma != null) set(e.gamma * 2 + (e.beta || 0) * 0.5); });
+  window.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') set((e.clientX / innerWidth - 0.5) * 80); });
+})();
 
 // ---------- Barcode scanner (camera) ----------
 async function scanBarcode() {
