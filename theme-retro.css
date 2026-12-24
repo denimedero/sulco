@@ -129,3 +129,10 @@ body.room { background: #161513; }
 .fan-range { display: block; width: calc(100% - 64px); margin: 6px auto 0; accent-color: var(--lamp, #e0a63a); }
 @media (min-width: 760px) { .fan { margin: 8px 0 0; } .fan-stage { height: 380px; } .fan-rec { width: 300px; margin-left: -150px; } }
 
+
+/* view switch: Shelf (fan, default) · Covers (grid) · List */
+.stats { align-items: center; flex-wrap: wrap; }
+.views { margin-left: auto; display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: rgba(0,0,0,.06); }
+.views button { border: 0; background: none; padding: 6px 10px; border-radius: 999px; font: 500 10.5px/1 var(--mono, monospace);
+  letter-spacing: .08em; text-transform: uppercase; color: inherit; opacity: .6; cursor: pointer; }
+.views button.on { background: #1d1b18; color: #f3efe8; opacity: 1; }

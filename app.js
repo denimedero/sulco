@@ -53,7 +53,7 @@ function surnameKey(artist) {
 // ---------- prefs ----------
 const PREF_KEY = 'sulco.prefs';
 const prefs = Object.assign({
-  shelfView: 'grid', sort: 'artist', filter: 'owned', genre: '',
+  shelfView: 'spines', sort: 'artist', filter: 'owned', genre: '',
   clientId: '', lang: 'en', sound: true,
   playlistMode: 'full', tracksPerAlbum: 3,
   byGenre: true, byDecade: false, includeWish: false,
@@ -61,6 +61,8 @@ const prefs = Object.assign({
   currency: '', lastSync: 0,
 }, JSON.parse(localStorage.getItem(PREF_KEY) || '{}'));
 const savePrefs = () => localStorage.setItem(PREF_KEY, JSON.stringify(prefs));
+// v2: the fan shelf becomes everyone's default view once; after that the user's choice sticks.
+if (!prefs.viewV) { prefs.shelfView = 'spines'; prefs.viewV = 2; savePrefs(); }
 
 // ---------- i18n ----------
 function lang() {
@@ -714,7 +716,7 @@ function anniversaries(days = 7) {
   }).filter((x) => x.days <= days && x.years > 0).sort((a, b) => a.days - b.days).slice(0, 4);
 }
 
-const nextView = () => ({ grid: 'spines', spines: 'list', list: 'grid' }[prefs.shelfView] || 'grid');
+const VIEWS = [['spines', '▥▥'], ['grid', '▦'], ['list', '☰']];
 
 // Records standing on a shelf, edge-on, that open up in a fan as you browse (see fan.js).
 function drawSpines(el, list) {
@@ -756,7 +758,7 @@ function renderShelf() {
       <select id="sort" aria-label="Sort">
         ${['artist', 'surname', 'title', 'year', 'label', 'style', 'added'].map((k) => `<option value="${k}">${t('sort_' + k)}</option>`).join('')}
       </select>
-      <button class="iconbtn" id="viewtoggle" aria-label="${t('view_' + nextView())}" title="${t('view_' + nextView())}">${{ grid: '▥', spines: '☰', list: '▦' }[prefs.shelfView] || '▥'}</button>
+
     </div>
     <div class="chips" id="chips">
       ${['owned', 'wish', 'all'].map((f) => `<button class="chip ${prefs.filter === f ? 'on' : ''}" data-f="${f}">${t('f_' + f)}</button>`).join('')}
@@ -764,7 +766,8 @@ function renderShelf() {
       ${genres.map((g) => `<button class="chip ${prefs.genre === g ? 'on' : ''}" data-g="${esc(g)}">${esc(g)}</button>`).join('')}
     </div>
     <div class="stats"><span><b>${o.length}</b> ${t('st_records')}</span><span><b>${matched}</b> ${t('st_spotify')}</span>
-      <span><b>${RECORDS.length - o.length}</b> ${t('st_wish')}</span></div>
+      <span><b>${RECORDS.length - o.length}</b> ${t('st_wish')}</span>
+      <span class="views" role="group" aria-label="View">${VIEWS.map(([k, ic]) => `<button class="${prefs.shelfView === k ? 'on' : ''}" data-v="${k}" aria-pressed="${prefs.shelfView === k}" title="${t('view_' + k)}">${t('view_' + k)}</button>`).join('')}</span></div>
     <div id="shelf"></div>`;
 
   if (pick) drawToday(pick);
@@ -783,7 +786,11 @@ function renderShelf() {
   };
   $('#q').addEventListener('input', draw);
   $('#sort').addEventListener('change', (e) => { prefs.sort = e.target.value; savePrefs(); draw(); });
-  $('#viewtoggle').addEventListener('click', () => { prefs.shelfView = nextView(); savePrefs(); renderShelf(); });
+  document.querySelectorAll('.views button').forEach((b) => b.addEventListener('click', () => {
+    prefs.shelfView = b.dataset.v; savePrefs();
+    document.querySelectorAll('.views button').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); });
+    draw();
+  }));
   $('#chips').addEventListener('click', (e) => {
     const b = e.target.closest('.chip'); if (!b) return;
     if (b.dataset.f) prefs.filter = b.dataset.f;
